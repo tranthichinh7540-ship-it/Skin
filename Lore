@@ -13,6 +13,13 @@ pcall(function()
 	end
 end)
 
+local GRADIENT_PRESETS = {
+	{ name = "Mono",    c0 = Color3.fromRGB(255, 255, 255), c1 = Color3.fromRGB(145, 145, 145) },
+	{ name = "Silver",  c0 = Color3.fromRGB(240, 248, 255), c1 = Color3.fromRGB(120, 135, 155) },
+	{ name = "Ice",     c0 = Color3.fromRGB(185, 242, 255), c1 = Color3.fromRGB(90, 165, 255) },
+	{ name = "Crimson", c0 = Color3.fromRGB(255, 185, 185), c1 = Color3.fromRGB(235, 70, 70) },
+}
+
 local DEFAULTS = {
 	InstantPP = false,
 	AutoPresent = false,
@@ -27,23 +34,14 @@ local DEFAULTS = {
 	WalkSpeed = 28,
 	JumpBoost = false,
 	JumpPower = 65,
+	ItemESP = true,
+	ESPTextSize = 13,
+	ESPGradientIdx = 1,
+	ESPMaxDist = 600,
 }
 
-local Config = {
-	InstantPP = DEFAULTS.InstantPP,
-	AutoPresent = DEFAULTS.AutoPresent,
-	RangePickup = DEFAULTS.RangePickup,
-	PickupRange = DEFAULTS.PickupRange,
-	ShowHitbox = DEFAULTS.ShowHitbox,
-	HitboxMode = DEFAULTS.HitboxMode,
-	KillNPC = DEFAULTS.KillNPC,
-	KillRange = DEFAULTS.KillRange,
-	VirtualSkin = DEFAULTS.VirtualSkin,
-	SpeedWalkLoop = DEFAULTS.SpeedWalkLoop,
-	WalkSpeed = DEFAULTS.WalkSpeed,
-	JumpBoost = DEFAULTS.JumpBoost,
-	JumpPower = DEFAULTS.JumpPower,
-}
+local Config = {}
+for k, v in pairs(DEFAULTS) do Config[k] = v end
 
 local OUTFIT = {
 	DisplayName = "TRUE",
@@ -76,6 +74,10 @@ local hookedWorkspace = false
 local originalDisplayName = player.DisplayName
 local charConns = {}
 local uiRefreshFn = nil
+
+local espFolder = nil
+local espEntries = {}
+local lastEspScan = 0
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
@@ -596,63 +598,209 @@ local function stepKillNPC()
 	end
 end
 
-local MAP_KEYWORDS = { "map", "maps", "zone", "zones", "area", "areas", "world", "worlds", "lobby", "spawn", "island", "stage", "arena", "dungeon", "hub", "shop", "base" }
-
-local function hasMapKeyword(name)
-	local low = string.lower(tostring(name or ""))
-	for _, kw in ipairs(MAP_KEYWORDS) do
-		if string.find(low, kw, 1, true) then return true end
-	end
-	return false
-end
+-- Quét đúng theo thực thể MAP (không tách từng spawn/vật trong map)
+local MAP_CONTAINERS = { "maps", "map", "zones", "areas", "worlds", "islands", "stages", "arenas", "dungeons" }
+local MAP_KEYWORDS = { "map", "zone", "area", "world", "lobby", "island", "stage", "arena", "dungeon", "hub", "shop", "base" }
 
 local function getAnchorCFrame(obj)
 	if not obj then return nil end
-	if obj:IsA("SpawnLocation") then return obj.CFrame + Vector3.new(0, 4, 0) end
-	if obj:IsA("BasePart") then return obj.CFrame + Vector3.new(0, 4, 0) end
+	if obj:IsA("BasePart") then return obj.CFrame + Vector3.new(0, 5, 0) end
 	if obj:IsA("Model") then
 		local spawn = obj:FindFirstChildWhichIsA("SpawnLocation", true)
-		if spawn then return spawn.CFrame + Vector3.new(0, 4, 0) end
+		if spawn then return spawn.CFrame + Vector3.new(0, 5, 0) end
 		local pivot = obj:GetPivot()
-		if pivot then return pivot + Vector3.new(0, 4, 0) end
+		if pivot then return pivot + Vector3.new(0, 5, 0) end
+	end
+	if obj:IsA("Folder") then
+		local spawn = obj:FindFirstChildWhichIsA("SpawnLocation", true)
+		if spawn then return spawn.CFrame + Vector3.new(0, 5, 0) end
+		local part = obj:FindFirstChildWhichIsA("BasePart", true)
+		if part then return part.CFrame + Vector3.new(0, 5, 0) end
 	end
 	return nil
 end
 
+local function isMapContainerName(low)
+	for _, k in ipairs(MAP_CONTAINERS) do
+		if low == k then return true end
+	end
+	return false
+end
+
+local function hasMapKeyword(low)
+	for _, k in ipairs(MAP_KEYWORDS) do
+		if string.find(low, k, 1, true) then return true end
+	end
+	return false
+end
+
 local function scanMaps()
 	local results = {}
-	local seen = {}
+	local seenNames = {}
+	local seenObjs = {}
 
-	local function addEntry(name, cf, sourceObj)
-		if not cf or seen[sourceObj] then return end
-		seen[sourceObj] = true
-		table.insert(results, { name = tostring(name), cf = cf, obj = sourceObj })
+	local function addMap(name, obj)
+		if not obj or seenObjs[obj] then return end
+		local cleanName = tostring(name)
+		local key = string.lower(cleanName)
+		if seenNames[key] then return end
+		local cf = getAnchorCFrame(obj)
+		if not cf then return end
+		seenObjs[obj] = true
+		seenNames[key] = true
+		table.insert(results, { name = cleanName, cf = cf, obj = obj })
 	end
 
 	for _, child in ipairs(Workspace:GetChildren()) do
 		if child ~= LocalPlayer.Character and child.Name ~= ("VirtualSkin_" .. LocalPlayer.Name) and child.Name ~= "DeltaRangeHitbox" then
 			local low = string.lower(child.Name)
-			if low == "maps" or low == "map" or low == "zones" or low == "areas" or low == "worlds" then
+			if isMapContainerName(low) then
 				for _, sub in ipairs(child:GetChildren()) do
-					local cf = getAnchorCFrame(sub)
-					if cf then addEntry(sub.Name, cf, sub) end
+					addMap(sub.Name, sub)
 				end
-			elseif hasMapKeyword(child.Name) then
-				local cf = getAnchorCFrame(child)
-				if cf then addEntry(child.Name, cf, child) end
+			elseif hasMapKeyword(low) then
+				addMap(child.Name, child)
 			end
-		end
-	end
-
-	for _, d in ipairs(Workspace:GetDescendants()) do
-		if d:IsA("SpawnLocation") then
-			local label = (d.Parent and d.Parent ~= Workspace and d.Parent.Name ~= "Spawns") and (d.Parent.Name .. " / " .. d.Name) or d.Name
-			addEntry(label, d.CFrame + Vector3.new(0, 4, 0), d)
 		end
 	end
 
 	table.sort(results, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
 	return results
+end
+
+-- ESP Item Drop + Gradient + Scale không phóng to khi đi xa
+local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
+
+local function isDropCandidate(obj)
+	if obj:IsA("ProximityPrompt") then
+		local p = obj.Parent
+		if p and not Players:GetPlayerFromCharacter(p:FindFirstAncestorOfClass("Model")) then
+			return p
+		end
+		return nil
+	end
+	if obj:IsA("BasePart") or obj:IsA("Model") then
+		if Players:GetPlayerFromCharacter(obj:FindFirstAncestorOfClass("Model")) then return nil end
+		local low = string.lower(obj.Name)
+		for _, k in ipairs(ITEM_KEYWORDS) do
+			if string.find(low, k, 1, true) then
+				return obj
+			end
+		end
+	end
+	return nil
+end
+
+local function ensureEspFolder()
+	if espFolder and espFolder.Parent then return espFolder end
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	if not pg then return nil end
+	local old = pg:FindFirstChild("DeltaItemEspGui")
+	if old then old:Destroy() end
+	espFolder = Instance.new("Folder")
+	espFolder.Name = "DeltaItemEspStore"
+	espFolder.Parent = pg
+	return espFolder
+end
+
+local function clearEspEntries()
+	for obj, entry in pairs(espEntries) do
+		if entry.gui then pcall(function() entry.gui:Destroy() end) end
+		espEntries[obj] = nil
+	end
+end
+
+local function scanDropItems()
+	if not Config.ItemESP then
+		clearEspEntries()
+		return
+	end
+	local store = ensureEspFolder()
+	if not store then return end
+
+	local activeTargets = {}
+	local count = 0
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		if count >= 120 then break end
+		local target = isDropCandidate(d)
+		if target and getPos(target) then
+			activeTargets[target] = true
+			count = count + 1
+			if not espEntries[target] then
+				local bb = Instance.new("BillboardGui")
+				bb.Name = "ItemESP"
+				bb.AlwaysOnTop = true
+				bb.MaxDistance = Config.ESPMaxDist
+				bb.Size = UDim2.fromOffset(140, 26)
+				bb.StudsOffset = Vector3.new(0, 2.2, 0)
+				bb.Parent = store
+
+				local lbl = Instance.new("TextLabel")
+				lbl.Size = UDim2.fromScale(1, 1)
+				lbl.BackgroundTransparency = 1
+				lbl.Font = Enum.Font.GothamBold
+				lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+				lbl.TextStrokeTransparency = 0.25
+				lbl.TextWrapped = false
+				lbl.Parent = bb
+
+				local grad = Instance.new("UIGradient")
+				grad.Parent = lbl
+
+				local scale = Instance.new("UIScale")
+				scale.Parent = lbl
+
+				espEntries[target] = { gui = bb, lbl = lbl, grad = grad, scale = scale }
+			end
+		end
+	end
+
+	for obj, entry in pairs(espEntries) do
+		if not activeTargets[obj] or not obj.Parent then
+			if entry.gui then pcall(function() entry.gui:Destroy() end) end
+			espEntries[obj] = nil
+		end
+	end
+end
+
+local function updateItemESP()
+	if not Config.ItemESP then
+		clearEspEntries()
+		return
+	end
+	if os.clock() - lastEspScan > 1.2 then
+		lastEspScan = os.clock()
+		scanDropItems()
+	end
+
+	local root = getRoot()
+	local preset = GRADIENT_PRESETS[Config.ESPGradientIdx] or GRADIENT_PRESETS[1]
+	local seq = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, preset.c0),
+		ColorSequenceKeypoint.new(1, preset.c1),
+	})
+
+	for obj, entry in pairs(espEntries) do
+		local pos = obj.Parent and getPos(obj)
+		if not pos or not entry.gui then
+			if entry.gui then pcall(function() entry.gui:Destroy() end) end
+			espEntries[obj] = nil
+		else
+			local dist = root and (pos - root.Position).Magnitude or 0
+			local inRange = dist <= Config.ESPMaxDist
+			entry.gui.Enabled = inRange
+			entry.gui.MaxDistance = Config.ESPMaxDist
+			entry.gui.Adornee = obj:IsA("BasePart") and obj or (obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)))
+
+			entry.lbl.TextSize = Config.ESPTextSize
+			entry.lbl.Text = string.format("%s [%dm]", obj.Name, math.floor(dist))
+			entry.grad.Color = seq
+
+			-- Đi xa không phóng to: thu nhỏ nhẹ theo khoảng cách, kẹp trong [0.55, 1.0]
+			local s = math.clamp(140 / math.max(dist, 140), 0.55, 1.0)
+			entry.scale.Scale = s
+		end
+	end
 end
 
 local function applyMovementStats()
@@ -674,6 +822,7 @@ local function resetDefaults()
 	end
 	setInstantPP(false)
 	syncHitbox()
+	updateItemESP()
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum then
@@ -700,8 +849,8 @@ local function buildMonoGUI()
 	gui.Parent = pg
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(420, 340)
-	main.Position = UDim2.new(0.5, -210, 0.5, -170)
+	main.Size = UDim2.fromOffset(440, 350)
+	main.Position = UDim2.new(0.5, -220, 0.5, -175)
 	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -717,7 +866,7 @@ local function buildMonoGUI()
 	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 6)
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -150, 1, 0)
+	title.Size = UDim2.new(1, -80, 1, 0)
 	title.Position = UDim2.fromOffset(12, 0)
 	title.BackgroundTransparency = 1
 	title.Text = "DELTA // MONO"
@@ -726,18 +875,6 @@ local function buildMonoGUI()
 	title.TextSize = 13
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = top
-
-	local resetBtn = Instance.new("TextButton")
-	resetBtn.Size = UDim2.fromOffset(66, 24)
-	resetBtn.Position = UDim2.new(1, -138, 0.5, -12)
-	resetBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-	resetBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-	resetBtn.Font = Enum.Font.GothamBold
-	resetBtn.TextSize = 11
-	resetBtn.Text = "RESET"
-	resetBtn.Parent = top
-	Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 4)
-	resetBtn.MouseButton1Click:Connect(resetDefaults)
 
 	local minBtn = Instance.new("TextButton")
 	minBtn.Size = UDim2.fromOffset(28, 24)
@@ -794,7 +931,7 @@ local function buildMonoGUI()
 
 	local tabLayout = Instance.new("UIListLayout")
 	tabLayout.FillDirection = Enum.FillDirection.Horizontal
-	tabLayout.Padding = UDim.new(0, 6)
+	tabLayout.Padding = UDim.new(0, 5)
 	tabLayout.Parent = tabBar
 
 	local pages = {}
@@ -828,9 +965,9 @@ local function buildMonoGUI()
 		end
 	end
 
-	for _, name in ipairs({ "Main", "Move", "NPC", "Map", "Skin" }) do
+	for _, name in ipairs({ "Main", "Move", "NPC", "Map", "ESP", "Skin" }) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 74, 1, 0)
+		b.Size = UDim2.new(0, 66, 1, 0)
 		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
 		b.TextColor3 = Color3.fromRGB(235, 235, 235)
 		b.Font = Enum.Font.GothamBold
@@ -932,6 +1069,7 @@ local function buildMonoGUI()
 		makeStepBtn("-" .. step, -114, -step)
 	end
 
+	-- Main
 	local modes = { "Auto", "Pickup", "Kill" }
 	local modeRow = Instance.new("TextButton")
 	modeRow.Size = UDim2.new(1, -6, 0, 34)
@@ -941,16 +1079,12 @@ local function buildMonoGUI()
 	modeRow.TextSize = 12
 	modeRow.Parent = pages.Main
 	Instance.new("UICorner", modeRow).CornerRadius = UDim.new(0, 4)
-	local function paintMode()
-		modeRow.Text = "Hitbox Mode: " .. Config.HitboxMode
-	end
+	local function paintMode() modeRow.Text = "Hitbox Mode: " .. Config.HitboxMode end
 	paintMode()
 	table.insert(refreshers, paintMode)
 	modeRow.MouseButton1Click:Connect(function()
 		local idx = 1
-		for i, m in ipairs(modes) do
-			if m == Config.HitboxMode then idx = i break end
-		end
+		for i, m in ipairs(modes) do if m == Config.HitboxMode then idx = i break end end
 		Config.HitboxMode = modes[(idx % #modes) + 1]
 		paintMode()
 		syncHitbox()
@@ -962,14 +1096,28 @@ local function buildMonoGUI()
 	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
+	-- Move (bao gồm nút Reset mặc định)
 	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 150, 6, function() applyMovementStats() end)
 	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "JumpPower", "JumpPower", 50, 220, 15, function() applyMovementStats() end)
 
+	local resetMoveBtn = Instance.new("TextButton")
+	resetMoveBtn.Size = UDim2.new(1, -6, 0, 34)
+	resetMoveBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+	resetMoveBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	resetMoveBtn.Font = Enum.Font.GothamBold
+	resetMoveBtn.TextSize = 12
+	resetMoveBtn.Text = "RESET DEFAULT"
+	resetMoveBtn.Parent = pages.Move
+	Instance.new("UICorner", resetMoveBtn).CornerRadius = UDim.new(0, 4)
+	resetMoveBtn.MouseButton1Click:Connect(resetDefaults)
+
+	-- NPC
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
+	-- Map
 	local scanBtn = Instance.new("TextButton")
 	scanBtn.Size = UDim2.new(1, -6, 0, 32)
 	scanBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
@@ -994,12 +1142,10 @@ local function buildMonoGUI()
 
 	local function refreshMaps()
 		for _, child in ipairs(pages.Map:GetChildren()) do
-			if child:IsA("Frame") and child.Name == "MapRow" then
-				child:Destroy()
-			end
+			if child:IsA("Frame") and child.Name == "MapRow" then child:Destroy() end
 		end
 		local maps = scanMaps()
-		statusLbl.Text = "Tìm thấy: " .. tostring(#maps) .. " map/spawn"
+		statusLbl.Text = "Số map: " .. tostring(#maps)
 		for i, item in ipairs(maps) do
 			local row = Instance.new("Frame")
 			row.Name = "MapRow"
@@ -1042,6 +1188,32 @@ local function buildMonoGUI()
 	scanBtn.MouseButton1Click:Connect(refreshMaps)
 	task.defer(refreshMaps)
 
+	-- ESP Item Drop
+	addToggle(pages.ESP, "ESP Item Drop", "ItemESP", function() updateItemESP() end)
+	addNumberRow(pages.ESP, "Text Size", "ESPTextSize", 9, 24, 2, function() updateItemESP() end)
+	addNumberRow(pages.ESP, "Max Dist", "ESPMaxDist", 100, 2500, 150, function() updateItemESP() end)
+
+	local gradBtn = Instance.new("TextButton")
+	gradBtn.Size = UDim2.new(1, -6, 0, 34)
+	gradBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	gradBtn.TextColor3 = Color3.fromRGB(240, 240, 240)
+	gradBtn.Font = Enum.Font.GothamBold
+	gradBtn.TextSize = 12
+	gradBtn.Parent = pages.ESP
+	Instance.new("UICorner", gradBtn).CornerRadius = UDim.new(0, 4)
+	local function paintGrad()
+		local p = GRADIENT_PRESETS[Config.ESPGradientIdx] or GRADIENT_PRESETS[1]
+		gradBtn.Text = "Gradient: " .. p.name
+	end
+	paintGrad()
+	table.insert(refreshers, paintGrad)
+	gradBtn.MouseButton1Click:Connect(function()
+		Config.ESPGradientIdx = (Config.ESPGradientIdx % #GRADIENT_PRESETS) + 1
+		paintGrad()
+		updateItemESP()
+	end)
+
+	-- Skin
 	addToggle(pages.Skin, "Virtual Skin (== 70 HP)", "VirtualSkin", function(v)
 		if v then
 			if player.Character then task.spawn(applyFullSkin, player.Character) end
@@ -1060,7 +1232,7 @@ local function buildMonoGUI()
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(420, 340)
+		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(440, 350)
 		minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
@@ -1100,6 +1272,7 @@ RunService.RenderStepped:Connect(function()
 			end
 		end
 	end
+	updateItemESP()
 end)
 
 RunService.Heartbeat:Connect(function()
