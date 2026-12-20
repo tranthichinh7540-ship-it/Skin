@@ -2,6 +2,8 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
+local TeleportService = game:GetService("TeleportService")
+local AssetService = game:GetService("AssetService")
 
 local LocalPlayer = Players.LocalPlayer
 local player = LocalPlayer
@@ -38,6 +40,7 @@ local DEFAULTS = {
 	ESPTextSize = 13,
 	ESPGradientIdx = 1,
 	ESPMaxDist = 600,
+	TextPingPong = true,
 }
 
 local Config = {}
@@ -78,6 +81,9 @@ local uiRefreshFn = nil
 local espFolder = nil
 local espEntries = {}
 local lastEspScan = 0
+
+local titleLabelRef = nil
+local titleGradRef = nil
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
@@ -595,36 +601,47 @@ local function stepKillNPC()
 	end
 end
 
--- Chỉ lấy duy nhất map TRUE BARRIER
-local function getAnchorCFrame(obj)
-	if not obj then return nil end
-	if obj:IsA("BasePart") then return obj.CFrame + Vector3.new(0, 5, 0) end
-	if obj:IsA("Model") then
-		local spawn = obj:FindFirstChildWhichIsA("SpawnLocation", true)
-		if spawn then return spawn.CFrame + Vector3.new(0, 5, 0) end
-		local pivot = obj:GetPivot()
-		if pivot then return pivot + Vector3.new(0, 5, 0) end
-	end
-	if obj:IsA("Folder") then
-		local spawn = obj:FindFirstChildWhichIsA("SpawnLocation", true)
-		if spawn then return spawn.CFrame + Vector3.new(0, 5, 0) end
-		local part = obj:FindFirstChildWhichIsA("BasePart", true)
-		if part then return part.CFrame + Vector3.new(0, 5, 0) end
-	end
-	return nil
-end
+-- Quét các place (game con) có thể dịch chuyển sang
+local function fetchGamePlaces()
+	local places = {}
+	local seen = {}
 
-local function scanMaps()
-	local targetName = "true barrier"
-	for _, d in ipairs(Workspace:GetDescendants()) do
-		if string.lower(d.Name) == targetName then
-			local cf = getAnchorCFrame(d)
-			if cf then
-				return { { name = "TRUE BARRIER", cf = cf, obj = d } }
+	local function addPlace(name, placeId)
+		local id = tonumber(placeId)
+		if not id or id <= 0 or seen[id] then return end
+		seen[id] = true
+		table.insert(places, { name = tostring(name or ("Place " .. id)), placeId = id })
+	end
+
+	local ok, pages = pcall(function()
+		return AssetService:GetGamePlacesAsync()
+	end)
+	if ok and pages then
+		while true do
+			local current = pages:GetCurrentPage()
+			for _, item in ipairs(current) do
+				addPlace(item.Name, item.PlaceId)
 			end
+			if pages.IsFinished then break end
+			pages:AdvanceToNextPageAsync()
 		end
 	end
-	return {}
+
+	if #places == 0 and game.PlaceId and game.PlaceId > 0 then
+		addPlace("Current Place", game.PlaceId)
+	end
+	return places
+end
+
+local function teleportToPlace(placeId)
+	local id = tonumber(placeId)
+	if not id or id <= 0 then return end
+	pcall(function()
+		TeleportService:TeleportAsync(id, { LocalPlayer })
+	end)
+	pcall(function()
+		TeleportService:Teleport(id, LocalPlayer)
+	end)
 end
 
 -- ESP Item Drop + Gradient + Scale chống phóng to khi đi xa
@@ -690,7 +707,7 @@ local function scanDropItems()
 				bb.Name = "ItemESP"
 				bb.AlwaysOnTop = true
 				bb.MaxDistance = Config.ESPMaxDist
-				bb.Size = UDim2.fromOffset(140, 26)
+				bb.Size = UDim2.fromOffset(150, 26)
 				bb.StudsOffset = Vector3.new(0, 2.2, 0)
 				bb.Parent = store
 
@@ -722,7 +739,7 @@ local function scanDropItems()
 	end
 end
 
-local function updateItemESP()
+local function updateItemESP(t)
 	if not Config.ItemESP then
 		clearEspEntries()
 		return
@@ -738,6 +755,7 @@ local function updateItemESP()
 		ColorSequenceKeypoint.new(0, preset.c0),
 		ColorSequenceKeypoint.new(1, preset.c1),
 	})
+	local wave = Config.TextPingPong and (math.sin((t or os.clock()) * 3.2) * 0.35) or 0
 
 	for obj, entry in pairs(espEntries) do
 		local pos = obj.Parent and getPos(obj)
@@ -753,7 +771,9 @@ local function updateItemESP()
 
 			entry.lbl.TextSize = Config.ESPTextSize
 			entry.lbl.Text = string.format("%s [%dm]", obj.Name, math.floor(dist))
+			entry.lbl.Position = UDim2.new(wave * 0.06, 0, 0, 0)
 			entry.grad.Color = seq
+			entry.grad.Offset = Vector2.new(wave, 0)
 
 			local s = math.clamp(140 / math.max(dist, 140), 0.55, 1.0)
 			entry.scale.Scale = s
@@ -811,8 +831,8 @@ local function buildMonoGUI()
 	gui.Parent = pg
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(440, 350)
-	main.Position = UDim2.new(0.5, -220, 0.5, -175)
+	main.Size = UDim2.fromOffset(480, 355)
+	main.Position = UDim2.new(0.5, -240, 0.5, -177)
 	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -827,16 +847,32 @@ local function buildMonoGUI()
 	top.Parent = main
 	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 6)
 
+	local titleHolder = Instance.new("Frame")
+	titleHolder.Size = UDim2.new(1, -80, 1, 0)
+	titleHolder.Position = UDim2.fromOffset(12, 0)
+	titleHolder.BackgroundTransparency = 1
+	titleHolder.ClipsDescendants = true
+	titleHolder.Parent = top
+
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -80, 1, 0)
-	title.Position = UDim2.fromOffset(12, 0)
+	title.Size = UDim2.new(1, 0, 1, 0)
 	title.BackgroundTransparency = 1
 	title.Text = "DELTA // MONO"
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 13
 	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Parent = top
+	title.Parent = titleHolder
+	titleLabelRef = title
+
+	local titleGrad = Instance.new("UIGradient")
+	titleGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(140, 140, 140)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
+	})
+	titleGrad.Parent = title
+	titleGradRef = titleGrad
 
 	local minBtn = Instance.new("TextButton")
 	minBtn.Size = UDim2.fromOffset(28, 24)
@@ -927,9 +963,9 @@ local function buildMonoGUI()
 		end
 	end
 
-	for _, name in ipairs({ "Main", "Move", "NPC", "Map", "ESP", "Skin" }) do
+	for _, name in ipairs({ "Main", "Move", "NPC", "Map", "Place", "ESP", "Skin" }) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 66, 1, 0)
+		b.Size = UDim2.new(0, 62, 1, 0)
 		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
 		b.TextColor3 = Color3.fromRGB(235, 235, 235)
 		b.Font = Enum.Font.GothamBold
@@ -1004,9 +1040,7 @@ local function buildMonoGUI()
 		txt.TextXAlignment = Enum.TextXAlignment.Left
 		txt.Parent = row
 
-		local function paint()
-			txt.Text = label .. ": " .. tostring(Config[key])
-		end
+		local function paint() txt.Text = label .. ": " .. tostring(Config[key]) end
 		paint()
 		table.insert(refreshers, paint)
 
@@ -1058,7 +1092,7 @@ local function buildMonoGUI()
 	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
-	-- Move (bao gồm nút Reset mặc định)
+	-- Move
 	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 120, 4, function() applyMovementStats() end)
 	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
@@ -1079,84 +1113,91 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
-	-- Map (duy nhất TRUE BARRIER)
-	local scanBtn = Instance.new("TextButton")
-	scanBtn.Size = UDim2.new(1, -6, 0, 32)
-	scanBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-	scanBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-	scanBtn.Font = Enum.Font.GothamBold
-	scanBtn.TextSize = 12
-	scanBtn.Text = "FIND TRUE BARRIER"
-	scanBtn.LayoutOrder = 0
-	scanBtn.Parent = pages.Map
-	Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 4)
+	-- Map -> COMING SOON
+	local comingSoon = Instance.new("TextLabel")
+	comingSoon.Size = UDim2.new(1, -6, 0, 80)
+	comingSoon.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	comingSoon.TextColor3 = Color3.fromRGB(240, 240, 240)
+	comingSoon.Font = Enum.Font.GothamBold
+	comingSoon.TextSize = 16
+	comingSoon.Text = "COMING SOON"
+	comingSoon.Parent = pages.Map
+	Instance.new("UICorner", comingSoon).CornerRadius = UDim.new(0, 6)
 
-	local statusLbl = Instance.new("TextLabel")
-	statusLbl.Size = UDim2.new(1, -6, 0, 22)
-	statusLbl.BackgroundTransparency = 1
-	statusLbl.TextColor3 = Color3.fromRGB(190, 190, 190)
-	statusLbl.Font = Enum.Font.Gotham
-	statusLbl.TextSize = 11
-	statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-	statusLbl.Text = "Chưa tìm thấy"
-	statusLbl.LayoutOrder = 1
-	statusLbl.Parent = pages.Map
+	-- Place (TP game / dịch chuyển sang place khác)
+	local scanPlaceBtn = Instance.new("TextButton")
+	scanPlaceBtn.Size = UDim2.new(1, -6, 0, 32)
+	scanPlaceBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+	scanPlaceBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	scanPlaceBtn.Font = Enum.Font.GothamBold
+	scanPlaceBtn.TextSize = 12
+	scanPlaceBtn.Text = "LOAD PLACES"
+	scanPlaceBtn.LayoutOrder = 0
+	scanPlaceBtn.Parent = pages.Place
+	Instance.new("UICorner", scanPlaceBtn).CornerRadius = UDim.new(0, 4)
 
-	local cachedBarrier = nil
+	local placeStatus = Instance.new("TextLabel")
+	placeStatus.Size = UDim2.new(1, -6, 0, 22)
+	placeStatus.BackgroundTransparency = 1
+	placeStatus.TextColor3 = Color3.fromRGB(190, 190, 190)
+	placeStatus.Font = Enum.Font.Gotham
+	placeStatus.TextSize = 11
+	placeStatus.TextXAlignment = Enum.TextXAlignment.Left
+	placeStatus.Text = "Đang tải danh sách place..."
+	placeStatus.LayoutOrder = 1
+	placeStatus.Parent = pages.Place
 
-	local function refreshMaps()
-		for _, child in ipairs(pages.Map:GetChildren()) do
-			if child:IsA("Frame") and child.Name == "MapRow" then child:Destroy() end
+	local function refreshPlaces()
+		for _, child in ipairs(pages.Place:GetChildren()) do
+			if child:IsA("Frame") and child.Name == "PlaceRow" then child:Destroy() end
 		end
-		local maps = scanMaps()
-		cachedBarrier = maps[1]
-		if not cachedBarrier then
-			statusLbl.Text = "Không tìm thấy TRUE BARRIER"
-			return
+		local places = fetchGamePlaces()
+		placeStatus.Text = "Số place: " .. tostring(#places)
+		for i, p in ipairs(places) do
+			local row = Instance.new("Frame")
+			row.Name = "PlaceRow"
+			row.Size = UDim2.new(1, -6, 0, 36)
+			row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+			row.LayoutOrder = i + 1
+			row.Parent = pages.Place
+			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+			local nameLbl = Instance.new("TextLabel")
+			nameLbl.Size = UDim2.new(1, -76, 1, 0)
+			nameLbl.Position = UDim2.fromOffset(10, 0)
+			nameLbl.BackgroundTransparency = 1
+			nameLbl.Text = string.format("%s (%d)", p.name, p.placeId)
+			nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240)
+			nameLbl.Font = Enum.Font.Gotham
+			nameLbl.TextSize = 11
+			nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+			nameLbl.Parent = row
+
+			local tpBtn = Instance.new("TextButton")
+			tpBtn.Size = UDim2.fromOffset(60, 24)
+			tpBtn.Position = UDim2.new(1, -66, 0.5, -12)
+			tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+			tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+			tpBtn.Font = Enum.Font.GothamBold
+			tpBtn.TextSize = 11
+			tpBtn.Text = "TP"
+			tpBtn.Parent = row
+			Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
+
+			tpBtn.MouseButton1Click:Connect(function()
+				placeStatus.Text = "Đang TP sang: " .. p.name
+				teleportToPlace(p.placeId)
+			end)
 		end
-		statusLbl.Text = "Map: TRUE BARRIER"
-
-		local row = Instance.new("Frame")
-		row.Name = "MapRow"
-		row.Size = UDim2.new(1, -6, 0, 38)
-		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-		row.LayoutOrder = 2
-		row.Parent = pages.Map
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-
-		local nameLbl = Instance.new("TextLabel")
-		nameLbl.Size = UDim2.new(1, -76, 1, 0)
-		nameLbl.Position = UDim2.fromOffset(10, 0)
-		nameLbl.BackgroundTransparency = 1
-		nameLbl.Text = "TRUE BARRIER"
-		nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240)
-		nameLbl.Font = Enum.Font.GothamBold
-		nameLbl.TextSize = 12
-		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		nameLbl.Parent = row
-
-		local tpBtn = Instance.new("TextButton")
-		tpBtn.Size = UDim2.fromOffset(60, 26)
-		tpBtn.Position = UDim2.new(1, -66, 0.5, -13)
-		tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-		tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-		tpBtn.Font = Enum.Font.GothamBold
-		tpBtn.TextSize = 11
-		tpBtn.Text = "TP"
-		tpBtn.Parent = row
-		Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
-
-		tpBtn.MouseButton1Click:Connect(function()
-			local targetCF = (cachedBarrier.obj and getAnchorCFrame(cachedBarrier.obj)) or cachedBarrier.cf
-			task.spawn(teleportBypass, targetCF)
-		end)
 	end
 
-	scanBtn.MouseButton1Click:Connect(refreshMaps)
-	task.defer(refreshMaps)
+	scanPlaceBtn.MouseButton1Click:Connect(refreshPlaces)
+	task.defer(refreshPlaces)
 
 	-- ESP Item Drop
 	addToggle(pages.ESP, "ESP Item Drop", "ItemESP", function() updateItemESP() end)
+	addToggle(pages.ESP, "Effect chữ qua lại", "TextPingPong", function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Text Size", "ESPTextSize", 9, 24, 2, function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Max Dist", "ESPMaxDist", 100, 2500, 150, function() updateItemESP() end)
 
@@ -1199,7 +1240,7 @@ local function buildMonoGUI()
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(440, 350)
+		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(480, 355)
 		minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
@@ -1231,6 +1272,18 @@ task.spawn(function()
 end)
 
 RunService.RenderStepped:Connect(function()
+	local t = os.clock()
+	if titleLabelRef and titleGradRef then
+		if Config.TextPingPong then
+			local wave = math.sin(t * 2.5)
+			titleLabelRef.Position = UDim2.fromOffset(wave * 14, 0)
+			titleGradRef.Offset = Vector2.new(wave * 0.45, 0)
+		else
+			titleLabelRef.Position = UDim2.fromOffset(0, 0)
+			titleGradRef.Offset = Vector2.new(0, 0)
+		end
+	end
+
 	local folder = Workspace:FindFirstChild("VirtualSkin_" .. player.Name)
 	if folder then
 		for _, p in ipairs(folder:GetDescendants()) do
@@ -1239,7 +1292,7 @@ RunService.RenderStepped:Connect(function()
 			end
 		end
 	end
-	updateItemESP()
+	updateItemESP(t)
 end)
 
 RunService.Heartbeat:Connect(function()
