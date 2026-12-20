@@ -31,7 +31,7 @@ local DEFAULTS = {
 	KillRange = 60,
 	VirtualSkin = true,
 	SpeedWalkLoop = false,
-	WalkSpeed = 28,
+	WalkSpeed = 24,
 	JumpBoost = false,
 	JumpPower = 65,
 	ItemESP = true,
@@ -65,8 +65,8 @@ local OUTFIT = {
 local SavedPP = {}
 local RangePart = nil
 local Busy = false
-local TpBypassUntil = 0
-local TpTargetCFrame = nil
+local TpLockUntil = 0
+local TpLockCFrame = nil
 
 local cachedShirtTpl, cachedPantsTpl
 local activeGen = 0
@@ -523,21 +523,18 @@ local function teleportBypass(cf)
 
 	if hum and hum.Sit then
 		hum.Sit = false
-		task.wait(0.05)
+		task.wait(0.04)
 	end
 
-	TpTargetCFrame = cf
-	TpBypassUntil = os.clock() + 0.85
+	TpLockCFrame = cf
+	TpLockUntil = os.clock() + 0.22
 
-	for _ = 1, 3 do
-		pcall(function()
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			char:PivotTo(cf)
-			root.CFrame = cf
-		end)
-		RunService.Heartbeat:Wait()
-	end
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		char:PivotTo(cf)
+		root.CFrame = cf
+	end)
 end
 
 local function runPresentCycle()
@@ -598,10 +595,7 @@ local function stepKillNPC()
 	end
 end
 
--- Quét đúng theo thực thể MAP (không tách từng spawn/vật trong map)
-local MAP_CONTAINERS = { "maps", "map", "zones", "areas", "worlds", "islands", "stages", "arenas", "dungeons" }
-local MAP_KEYWORDS = { "map", "zone", "area", "world", "lobby", "island", "stage", "arena", "dungeon", "hub", "shop", "base" }
-
+-- Chỉ lấy duy nhất map TRUE BARRIER
 local function getAnchorCFrame(obj)
 	if not obj then return nil end
 	if obj:IsA("BasePart") then return obj.CFrame + Vector3.new(0, 5, 0) end
@@ -620,55 +614,20 @@ local function getAnchorCFrame(obj)
 	return nil
 end
 
-local function isMapContainerName(low)
-	for _, k in ipairs(MAP_CONTAINERS) do
-		if low == k then return true end
-	end
-	return false
-end
-
-local function hasMapKeyword(low)
-	for _, k in ipairs(MAP_KEYWORDS) do
-		if string.find(low, k, 1, true) then return true end
-	end
-	return false
-end
-
 local function scanMaps()
-	local results = {}
-	local seenNames = {}
-	local seenObjs = {}
-
-	local function addMap(name, obj)
-		if not obj or seenObjs[obj] then return end
-		local cleanName = tostring(name)
-		local key = string.lower(cleanName)
-		if seenNames[key] then return end
-		local cf = getAnchorCFrame(obj)
-		if not cf then return end
-		seenObjs[obj] = true
-		seenNames[key] = true
-		table.insert(results, { name = cleanName, cf = cf, obj = obj })
-	end
-
-	for _, child in ipairs(Workspace:GetChildren()) do
-		if child ~= LocalPlayer.Character and child.Name ~= ("VirtualSkin_" .. LocalPlayer.Name) and child.Name ~= "DeltaRangeHitbox" then
-			local low = string.lower(child.Name)
-			if isMapContainerName(low) then
-				for _, sub in ipairs(child:GetChildren()) do
-					addMap(sub.Name, sub)
-				end
-			elseif hasMapKeyword(low) then
-				addMap(child.Name, child)
+	local targetName = "true barrier"
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		if string.lower(d.Name) == targetName then
+			local cf = getAnchorCFrame(d)
+			if cf then
+				return { { name = "TRUE BARRIER", cf = cf, obj = d } }
 			end
 		end
 	end
-
-	table.sort(results, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
-	return results
+	return {}
 end
 
--- ESP Item Drop + Gradient + Scale không phóng to khi đi xa
+-- ESP Item Drop + Gradient + Scale chống phóng to khi đi xa
 local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
 
 local function isDropCandidate(obj)
@@ -695,7 +654,7 @@ local function ensureEspFolder()
 	if espFolder and espFolder.Parent then return espFolder end
 	local pg = player:FindFirstChildOfClass("PlayerGui")
 	if not pg then return nil end
-	local old = pg:FindFirstChild("DeltaItemEspGui")
+	local old = pg:FindFirstChild("DeltaItemEspStore")
 	if old then old:Destroy() end
 	espFolder = Instance.new("Folder")
 	espFolder.Name = "DeltaItemEspStore"
@@ -796,7 +755,6 @@ local function updateItemESP()
 			entry.lbl.Text = string.format("%s [%dm]", obj.Name, math.floor(dist))
 			entry.grad.Color = seq
 
-			-- Đi xa không phóng to: thu nhỏ nhẹ theo khoảng cách, kẹp trong [0.55, 1.0]
 			local s = math.clamp(140 / math.max(dist, 140), 0.55, 1.0)
 			entry.scale.Scale = s
 		end
@@ -807,12 +765,14 @@ local function applyMovementStats()
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not hum then return end
-	if Config.SpeedWalkLoop then
+	if Config.SpeedWalkLoop and math.abs(hum.WalkSpeed - Config.WalkSpeed) > 0.5 then
 		hum.WalkSpeed = Config.WalkSpeed
 	end
 	if Config.JumpBoost then
-		hum.UseJumpPower = true
-		hum.JumpPower = Config.JumpPower
+		if not hum.UseJumpPower then hum.UseJumpPower = true end
+		if math.abs(hum.JumpPower - Config.JumpPower) > 0.5 then
+			hum.JumpPower = Config.JumpPower
+		end
 	end
 end
 
@@ -820,6 +780,8 @@ local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do
 		Config[k] = v
 	end
+	TpLockCFrame = nil
+	TpLockUntil = 0
 	setInstantPP(false)
 	syncHitbox()
 	updateItemESP()
@@ -1098,7 +1060,7 @@ local function buildMonoGUI()
 
 	-- Move (bao gồm nút Reset mặc định)
 	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
-	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 150, 6, function() applyMovementStats() end)
+	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 120, 4, function() applyMovementStats() end)
 	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "JumpPower", "JumpPower", 50, 220, 15, function() applyMovementStats() end)
 
@@ -1117,14 +1079,14 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
-	-- Map
+	-- Map (duy nhất TRUE BARRIER)
 	local scanBtn = Instance.new("TextButton")
 	scanBtn.Size = UDim2.new(1, -6, 0, 32)
 	scanBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
 	scanBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
 	scanBtn.Font = Enum.Font.GothamBold
 	scanBtn.TextSize = 12
-	scanBtn.Text = "SCAN MAPS"
+	scanBtn.Text = "FIND TRUE BARRIER"
 	scanBtn.LayoutOrder = 0
 	scanBtn.Parent = pages.Map
 	Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 4)
@@ -1136,53 +1098,58 @@ local function buildMonoGUI()
 	statusLbl.Font = Enum.Font.Gotham
 	statusLbl.TextSize = 11
 	statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-	statusLbl.Text = "Chưa quét map"
+	statusLbl.Text = "Chưa tìm thấy"
 	statusLbl.LayoutOrder = 1
 	statusLbl.Parent = pages.Map
+
+	local cachedBarrier = nil
 
 	local function refreshMaps()
 		for _, child in ipairs(pages.Map:GetChildren()) do
 			if child:IsA("Frame") and child.Name == "MapRow" then child:Destroy() end
 		end
 		local maps = scanMaps()
-		statusLbl.Text = "Số map: " .. tostring(#maps)
-		for i, item in ipairs(maps) do
-			local row = Instance.new("Frame")
-			row.Name = "MapRow"
-			row.Size = UDim2.new(1, -6, 0, 34)
-			row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-			row.LayoutOrder = i + 1
-			row.Parent = pages.Map
-			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-
-			local nameLbl = Instance.new("TextLabel")
-			nameLbl.Size = UDim2.new(1, -72, 1, 0)
-			nameLbl.Position = UDim2.fromOffset(10, 0)
-			nameLbl.BackgroundTransparency = 1
-			nameLbl.Text = item.name
-			nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240)
-			nameLbl.Font = Enum.Font.Gotham
-			nameLbl.TextSize = 12
-			nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-			nameLbl.Parent = row
-
-			local tpBtn = Instance.new("TextButton")
-			tpBtn.Size = UDim2.fromOffset(56, 24)
-			tpBtn.Position = UDim2.new(1, -62, 0.5, -12)
-			tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-			tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-			tpBtn.Font = Enum.Font.GothamBold
-			tpBtn.TextSize = 11
-			tpBtn.Text = "TP"
-			tpBtn.Parent = row
-			Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
-
-			tpBtn.MouseButton1Click:Connect(function()
-				local targetCF = getAnchorCFrame(item.obj) or item.cf
-				task.spawn(teleportBypass, targetCF)
-			end)
+		cachedBarrier = maps[1]
+		if not cachedBarrier then
+			statusLbl.Text = "Không tìm thấy TRUE BARRIER"
+			return
 		end
+		statusLbl.Text = "Map: TRUE BARRIER"
+
+		local row = Instance.new("Frame")
+		row.Name = "MapRow"
+		row.Size = UDim2.new(1, -6, 0, 38)
+		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+		row.LayoutOrder = 2
+		row.Parent = pages.Map
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Size = UDim2.new(1, -76, 1, 0)
+		nameLbl.Position = UDim2.fromOffset(10, 0)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Text = "TRUE BARRIER"
+		nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240)
+		nameLbl.Font = Enum.Font.GothamBold
+		nameLbl.TextSize = 12
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.Parent = row
+
+		local tpBtn = Instance.new("TextButton")
+		tpBtn.Size = UDim2.fromOffset(60, 26)
+		tpBtn.Position = UDim2.new(1, -66, 0.5, -13)
+		tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+		tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+		tpBtn.Font = Enum.Font.GothamBold
+		tpBtn.TextSize = 11
+		tpBtn.Text = "TP"
+		tpBtn.Parent = row
+		Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
+
+		tpBtn.MouseButton1Click:Connect(function()
+			local targetCF = (cachedBarrier.obj and getAnchorCFrame(cachedBarrier.obj)) or cachedBarrier.cf
+			task.spawn(teleportBypass, targetCF)
+		end)
 	end
 
 	scanBtn.MouseButton1Click:Connect(refreshMaps)
@@ -1277,18 +1244,15 @@ end)
 
 RunService.Heartbeat:Connect(function()
 	syncHitbox()
-	applyMovementStats()
-	if TpTargetCFrame and os.clock() < TpBypassUntil then
-		local char = LocalPlayer.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		if root then
+	if TpLockCFrame and os.clock() < TpLockUntil then
+		local root = getRoot()
+		if root and (root.Position - TpLockCFrame.Position).Magnitude > 14 then
 			pcall(function()
 				root.AssemblyLinearVelocity = Vector3.zero
-				root.AssemblyAngularVelocity = Vector3.zero
-				root.CFrame = TpTargetCFrame
+				root.CFrame = TpLockCFrame
 			end)
 		end
 	else
-		TpTargetCFrame = nil
+		TpLockCFrame = nil
 	end
 end)
