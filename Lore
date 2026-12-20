@@ -27,7 +27,8 @@ local Config = {
 
 local OUTFIT = {
 	DisplayName = "TRUE",
-	MaxHpLimit = 70,
+	ExactHp = 70,
+	HpEpsilon = 0.01,
 	SkinColor = Color3.fromRGB(255, 226, 205),
 	ShirtId = 84140139348724,
 	PantsId = 123326655196662,
@@ -99,9 +100,9 @@ local function cleanupVirtualSkin(char)
 	clearKorblox(target)
 end
 
-local function isOverHpLimit(hum)
+local function isExactHp(hum)
 	if not hum then return false end
-	return hum.MaxHealth > (OUTFIT.MaxHpLimit + 0.5)
+	return math.abs(hum.MaxHealth - OUTFIT.ExactHp) <= OUTFIT.HpEpsilon
 end
 
 local function isAllowedChar(char)
@@ -110,7 +111,7 @@ local function isAllowedChar(char)
 	if morphLockedChar == char then return false end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.RigType ~= Enum.HumanoidRigType.R6 then return false end
-	if isOverHpLimit(hum) then return false end
+	if not isExactHp(hum) then return false end
 	for _, name in ipairs({ "HumanoidRootPart", "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }) do
 		if not char:FindFirstChild(name) then return false end
 	end
@@ -370,7 +371,7 @@ local function applyFullSkin(char)
 	local hum = char:WaitForChild("Humanoid", 5)
 	if gen ~= activeGen then return end
 
-	local function lockMorph()
+	local function lockNonExactHp()
 		morphLockedChar = char
 		activeGen = activeGen + 1
 		clearConns()
@@ -379,15 +380,15 @@ local function applyFullSkin(char)
 
 	if hum then
 		table.insert(charConns, hum:GetPropertyChangedSignal("MaxHealth"):Connect(function()
-			if gen == activeGen and isOverHpLimit(hum) then lockMorph() end
+			if gen == activeGen and not isExactHp(hum) then lockNonExactHp() end
 		end))
 		table.insert(charConns, hum:GetPropertyChangedSignal("RigType"):Connect(function()
-			if gen == activeGen and hum.RigType ~= Enum.HumanoidRigType.R6 then lockMorph() end
+			if gen == activeGen and hum.RigType ~= Enum.HumanoidRigType.R6 then lockNonExactHp() end
 		end))
 	end
 
 	if not isAllowedChar(char) or not matchesOriginalSkin(char) then
-		lockMorph()
+		lockNonExactHp()
 		return
 	end
 
@@ -408,7 +409,7 @@ local function applyFullSkin(char)
 
 	for _, entry in ipairs(OUTFIT.Items) do
 		if gen ~= activeGen or not isAllowedChar(char) then
-			lockMorph()
+			lockNonExactHp()
 			return
 		end
 		task.spawn(spawnAndWeld, char, folder, entry, gen)
@@ -579,7 +580,75 @@ local function stepKillNPC()
 	end
 end
 
--- Native Mono GUI (không phụ thuộc WindUI / ShortHub)
+local MAP_KEYWORDS = { "map", "maps", "zone", "zones", "area", "areas", "world", "worlds", "lobby", "spawn", "island", "stage", "arena", "dungeon", "hub", "shop", "base" }
+
+local function hasMapKeyword(name)
+	local low = string.lower(tostring(name or ""))
+	for _, kw in ipairs(MAP_KEYWORDS) do
+		if string.find(low, kw, 1, true) then return true end
+	end
+	return false
+end
+
+local function getAnchorCFrame(obj)
+	if not obj then return nil end
+	if obj:IsA("SpawnLocation") then return obj.CFrame + Vector3.new(0, 4, 0) end
+	if obj:IsA("BasePart") then return obj.CFrame + Vector3.new(0, 4, 0) end
+	if obj:IsA("Model") then
+		local spawn = obj:FindFirstChildWhichIsA("SpawnLocation", true)
+		if spawn then return spawn.CFrame + Vector3.new(0, 4, 0) end
+		local pivot = obj:GetPivot()
+		if pivot then return pivot + Vector3.new(0, 4, 0) end
+	end
+	return nil
+end
+
+local function scanMaps()
+	local results = {}
+	local seen = {}
+
+	local function addEntry(name, cf, sourceObj)
+		if not cf or seen[sourceObj] then return end
+		seen[sourceObj] = true
+		table.insert(results, { name = tostring(name), cf = cf, obj = sourceObj })
+	end
+
+	for _, child in ipairs(Workspace:GetChildren()) do
+		if child ~= LocalPlayer.Character and child.Name ~= ("VirtualSkin_" .. LocalPlayer.Name) and child.Name ~= "DeltaRangeHitbox" then
+			local low = string.lower(child.Name)
+			if low == "maps" or low == "map" or low == "zones" or low == "areas" or low == "worlds" then
+				for _, sub in ipairs(child:GetChildren()) do
+					local cf = getAnchorCFrame(sub)
+					if cf then addEntry(sub.Name, cf, sub) end
+				end
+			elseif hasMapKeyword(child.Name) then
+				local cf = getAnchorCFrame(child)
+				if cf then addEntry(child.Name, cf, child) end
+			end
+		end
+	end
+
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		if d:IsA("SpawnLocation") then
+			local label = (d.Parent and d.Parent ~= Workspace and d.Parent.Name ~= "Spawns") and (d.Parent.Name .. " / " .. d.Name) or d.Name
+			addEntry(label, d.CFrame + Vector3.new(0, 4, 0), d)
+		end
+	end
+
+	table.sort(results, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
+	return results
+end
+
+local function teleportToCFrame(cf)
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root or not cf then return end
+	pcall(function()
+		char:PivotTo(cf)
+	end)
+	root.CFrame = cf
+end
+
 local function buildMonoGUI()
 	local pg = player:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
@@ -593,8 +662,8 @@ local function buildMonoGUI()
 	gui.Parent = pg
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(390, 310)
-	main.Position = UDim2.new(0.5, -195, 0.5, -155)
+	main.Size = UDim2.fromOffset(410, 320)
+	main.Position = UDim2.new(0.5, -205, 0.5, -160)
 	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -642,7 +711,6 @@ local function buildMonoGUI()
 	closeBtn.Parent = top
 	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
 
-	-- Kéo thả mượt bằng InputBegan/Changed/Ended (chuột Bluetooth + touch)
 	local dragging, dragStart, startPos = false, nil, nil
 	top.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -710,9 +778,9 @@ local function buildMonoGUI()
 		end
 	end
 
-	for _, name in ipairs({ "Main", "NPC", "Skin" }) do
+	for _, name in ipairs({ "Main", "NPC", "Map", "Skin" }) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 118, 1, 0)
+		b.Size = UDim2.new(0, 92, 1, 0)
 		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
 		b.TextColor3 = Color3.fromRGB(235, 235, 235)
 		b.Font = Enum.Font.GothamBold
@@ -834,7 +902,79 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", false, function(v) Config.KillNPC = v; syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", Config.KillRange, 10, 500, 20, function(v) Config.KillRange = v; syncHitbox() end)
 
-	addToggle(pages.Skin, "Virtual Skin (<= 70 HP)", true, function(v)
+	local scanBtn = Instance.new("TextButton")
+	scanBtn.Size = UDim2.new(1, -6, 0, 32)
+	scanBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+	scanBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	scanBtn.Font = Enum.Font.GothamBold
+	scanBtn.TextSize = 12
+	scanBtn.Text = "SCAN MAPS"
+	scanBtn.LayoutOrder = 0
+	scanBtn.Parent = pages.Map
+	Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 4)
+
+	local statusLbl = Instance.new("TextLabel")
+	statusLbl.Size = UDim2.new(1, -6, 0, 22)
+	statusLbl.BackgroundTransparency = 1
+	statusLbl.TextColor3 = Color3.fromRGB(190, 190, 190)
+	statusLbl.Font = Enum.Font.Gotham
+	statusLbl.TextSize = 11
+	statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+	statusLbl.Text = "Chưa quét map"
+	statusLbl.LayoutOrder = 1
+	statusLbl.Parent = pages.Map
+
+	local function refreshMaps()
+		for _, child in ipairs(pages.Map:GetChildren()) do
+			if child:IsA("Frame") and child.Name == "MapRow" then
+				child:Destroy()
+			end
+		end
+		local maps = scanMaps()
+		statusLbl.Text = "Tìm thấy: " .. tostring(#maps) .. " map/spawn"
+		for i, item in ipairs(maps) do
+			local row = Instance.new("Frame")
+			row.Name = "MapRow"
+			row.Size = UDim2.new(1, -6, 0, 34)
+			row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+			row.LayoutOrder = i + 1
+			row.Parent = pages.Map
+			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+			local nameLbl = Instance.new("TextLabel")
+			nameLbl.Size = UDim2.new(1, -72, 1, 0)
+			nameLbl.Position = UDim2.fromOffset(10, 0)
+			nameLbl.BackgroundTransparency = 1
+			nameLbl.Text = item.name
+			nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240)
+			nameLbl.Font = Enum.Font.Gotham
+			nameLbl.TextSize = 12
+			nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+			nameLbl.Parent = row
+
+			local tpBtn = Instance.new("TextButton")
+			tpBtn.Size = UDim2.fromOffset(56, 24)
+			tpBtn.Position = UDim2.new(1, -62, 0.5, -12)
+			tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+			tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+			tpBtn.Font = Enum.Font.GothamBold
+			tpBtn.TextSize = 11
+			tpBtn.Text = "TP"
+			tpBtn.Parent = row
+			Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
+
+			tpBtn.MouseButton1Click:Connect(function()
+				local targetCF = getAnchorCFrame(item.obj) or item.cf
+				teleportToCFrame(targetCF)
+			end)
+		end
+	end
+
+	scanBtn.MouseButton1Click:Connect(refreshMaps)
+	task.defer(refreshMaps)
+
+	addToggle(pages.Skin, "Virtual Skin (== 70 HP)", true, function(v)
 		Config.VirtualSkin = v
 		if v then
 			if player.Character then task.spawn(applyFullSkin, player.Character) end
@@ -849,7 +989,7 @@ local function buildMonoGUI()
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(220, 36) or UDim2.fromOffset(390, 310)
+		main.Size = minimized and UDim2.fromOffset(220, 36) or UDim2.fromOffset(410, 320)
 		minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
