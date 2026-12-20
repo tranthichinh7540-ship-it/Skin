@@ -24,10 +24,12 @@ local Config = {
 	RangePickup = false,
 	PickupRange = 120,
 	ShowHitbox = false,
-	HitboxMode = "Auto", -- "Auto" | "Pickup" | "Kill"
+	HitboxMode = "Auto",
 	KillNPC = false,
 	KillRange = 60,
 	VirtualSkin = true,
+	MobileShiftLock = false,
+	ShiftLockOffset = Vector3.new(1.75, 0, 0),
 }
 
 local OUTFIT = {
@@ -59,6 +61,9 @@ local hookedWorkspace = false
 local originalDisplayName = player.DisplayName
 local morphLockedChar = nil
 local charConns = {}
+
+local shiftGui, shiftBtn
+local savedAutoRotate = nil
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
@@ -323,10 +328,21 @@ local function applyKorblox(char, gen)
 	pcall(function()
 		k.MeshId = OUTFIT.KorbloxMeshId
 		k.TextureID = OUTFIT.KorbloxTextureId
+		k.LocalTransparencyModifier = 0
 	end)
 	local weld = Instance.new("Weld")
 	weld.Part0, weld.Part1, weld.Parent = base, k, base
 	weld.C0 = CFrame.new(0, 0.65, 0) * CFrame.Angles(0, math.rad(180), 0)
+end
+
+local function fixAccessoryVisibility(model)
+	for _, p in ipairs(model:GetDescendants()) do
+		if p:IsA("BasePart") then
+			p.CanCollide, p.Massless, p.Anchored = false, true, false
+			if p.Transparency > 0.95 then p.Transparency = 0 end
+			pcall(function() p.LocalTransparencyModifier = 0 end)
+		end
+	end
 end
 
 local function spawnAndWeld(char, folder, entry, gen)
@@ -341,9 +357,7 @@ local function spawnAndWeld(char, folder, entry, gen)
 	end
 	local handle = model:FindFirstChild("Handle", true) or model:FindFirstChildWhichIsA("BasePart", true)
 	if not handle then pcall(function() model:Destroy() end) return end
-	for _, p in ipairs(model:GetDescendants()) do
-		if p:IsA("BasePart") then p.CanCollide, p.Massless, p.Anchored = false, true, false end
-	end
+	fixAccessoryVisibility(model)
 	local itemAtt = handle:FindFirstChildWhichIsA("Attachment")
 	local charAtt = itemAtt and targetPart:FindFirstChild(itemAtt.Name)
 	handle.CFrame = (itemAtt and charAtt) and (charAtt.WorldCFrame * itemAtt.CFrame:Inverse()) or targetPart.CFrame
@@ -419,6 +433,60 @@ player.CharacterAdded:Connect(function(char)
 	task.spawn(applyFullSkin, char)
 end)
 
+local function ensureShiftButton()
+	if shiftGui and shiftGui.Parent then return end
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	if not pg then return end
+	shiftGui = Instance.new("ScreenGui")
+	shiftGui.Name = "DeltaMobileShiftGui"
+	shiftGui.ResetOnSpawn = false
+	shiftGui.Parent = pg
+
+	shiftBtn = Instance.new("TextButton")
+	shiftBtn.Size = UDim2.fromOffset(52, 52)
+	shiftBtn.Position = UDim2.new(1, -72, 0.58, 0)
+	shiftBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	shiftBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	shiftBtn.Font = Enum.Font.GothamBold
+	shiftBtn.TextSize = 12
+	shiftBtn.Text = "LOCK"
+	shiftBtn.Parent = shiftGui
+	Instance.new("UICorner", shiftBtn).CornerRadius = UDim.new(1, 0)
+
+	shiftBtn.MouseButton1Click:Connect(function()
+		Config.MobileShiftLock = not Config.MobileShiftLock
+		shiftBtn.BackgroundColor3 = Config.MobileShiftLock and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(20, 20, 20)
+		shiftBtn.TextColor3 = Config.MobileShiftLock and Color3.fromRGB(15, 15, 15) or Color3.fromRGB(255, 255, 255)
+	end)
+end
+
+local function stepMobileShiftLock()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local cam = Workspace.CurrentCamera
+	if not hum or not hrp or not cam then return end
+
+	if Config.MobileShiftLock then
+		if savedAutoRotate == nil then savedAutoRotate = hum.AutoRotate end
+		hum.AutoRotate = false
+		hum.CameraOffset = hum.CameraOffset:Lerp(Config.ShiftLockOffset, 0.35)
+		local look = cam.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude > 0.001 then
+			hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flat.Unit)
+		end
+	else
+		if savedAutoRotate ~= nil then
+			hum.AutoRotate = savedAutoRotate
+			savedAutoRotate = nil
+		end
+		if hum.CameraOffset.Magnitude > 0.01 then
+			hum.CameraOffset = hum.CameraOffset:Lerp(Vector3.zero, 0.35)
+		end
+	end
+end
+
 local function getRoot()
 	local char = LocalPlayer.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
@@ -428,9 +496,7 @@ local function setInstantPP(enable)
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("ProximityPrompt") then
 			if enable then
-				if SavedPP[obj] == nil then
-					SavedPP[obj] = obj.HoldDuration
-				end
+				if SavedPP[obj] == nil then SavedPP[obj] = obj.HoldDuration end
 				obj.HoldDuration = 0
 			elseif SavedPP[obj] ~= nil then
 				obj.HoldDuration = SavedPP[obj]
@@ -487,11 +553,8 @@ local function getPresents()
 end
 
 local function getActiveHitboxRadius()
-	if Config.HitboxMode == "Pickup" then
-		return Config.PickupRange
-	elseif Config.HitboxMode == "Kill" then
-		return Config.KillRange
-	end
+	if Config.HitboxMode == "Pickup" then return Config.PickupRange end
+	if Config.HitboxMode == "Kill" then return Config.KillRange end
 	local r = 0
 	if Config.RangePickup then r = math.max(r, Config.PickupRange) end
 	if Config.KillNPC then r = math.max(r, Config.KillRange) end
@@ -502,10 +565,7 @@ end
 local function syncHitbox()
 	local root = getRoot()
 	if not Config.ShowHitbox or not root then
-		if RangePart then
-			RangePart:Destroy()
-			RangePart = nil
-		end
+		if RangePart then RangePart:Destroy(); RangePart = nil end
 		return
 	end
 	if not RangePart then
@@ -520,8 +580,7 @@ local function syncHitbox()
 		RangePart.CastShadow = false
 		RangePart.Parent = Workspace
 	end
-	local radius = getActiveHitboxRadius()
-	local d = radius * 2
+	local d = getActiveHitboxRadius() * 2
 	RangePart.Size = Vector3.new(d, d, d)
 	RangePart.CFrame = root.CFrame
 end
@@ -532,12 +591,10 @@ local function runPresentCycle()
 	if not root then return end
 	local targets = getPresents()
 	if #targets == 0 then return end
-
 	Busy = true
 	local origin = root.CFrame
 	local prevPP = Config.InstantPP
 	setInstantPP(true)
-
 	for _, item in ipairs(targets) do
 		if not Config.AutoPresent then break end
 		if item.obj and item.obj.Parent and item.prompt and item.prompt.Parent then
@@ -547,11 +604,8 @@ local function runPresentCycle()
 			task.wait(0.5)
 		end
 	end
-
 	root.CFrame = origin
-	if not prevPP then
-		setInstantPP(false)
-	end
+	if not prevPP then setInstantPP(false) end
 	Busy = false
 end
 
@@ -594,78 +648,16 @@ if Window then
 	local CombatTab = Window:Tab({ Title = "NPC", Icon = "swords" })
 	local SkinTab = Window:Tab({ Title = "Skin", Icon = "user" })
 
-	MainTab:Toggle({
-		Title = "Instant PP",
-		Value = false,
-		Callback = function(v)
-			Config.InstantPP = v
-			setInstantPP(v)
-		end,
-	})
+	MainTab:Toggle({ Title = "Instant PP", Value = false, Callback = function(v) Config.InstantPP = v; setInstantPP(v) end })
+	MainTab:Toggle({ Title = "Auto Present (TP + Return)", Value = false, Callback = function(v) Config.AutoPresent = v; if v then task.spawn(runPresentCycle) end end })
+	MainTab:Toggle({ Title = "Range Pickup", Value = false, Callback = function(v) Config.RangePickup = v; syncHitbox() end })
+	MainTab:Slider({ Title = "Pickup Range", Value = { Min = 10, Max = 10000, Default = 120 }, Callback = function(v) Config.PickupRange = tonumber(v) or 120; syncHitbox() end })
+	MainTab:Toggle({ Title = "Show Range Hitbox", Value = false, Callback = function(v) Config.ShowHitbox = v; syncHitbox() end })
+	MainTab:Dropdown({ Title = "Hitbox Range Mode", Values = { "Auto", "Pickup", "Kill" }, Value = "Auto", Callback = function(v) Config.HitboxMode = tostring(v or "Auto"); syncHitbox() end })
+	MainTab:Toggle({ Title = "Mobile ShiftLock", Value = false, Callback = function(v) Config.MobileShiftLock = v; ensureShiftButton() end })
 
-	MainTab:Toggle({
-		Title = "Auto Present (TP + Return)",
-		Value = false,
-		Callback = function(v)
-			Config.AutoPresent = v
-			if v then task.spawn(runPresentCycle) end
-		end,
-	})
-
-	MainTab:Toggle({
-		Title = "Range Pickup",
-		Value = false,
-		Callback = function(v)
-			Config.RangePickup = v
-			syncHitbox()
-		end,
-	})
-
-	MainTab:Slider({
-		Title = "Pickup Range",
-		Value = { Min = 10, Max = 10000, Default = 120 },
-		Callback = function(v)
-			Config.PickupRange = tonumber(v) or 120
-			syncHitbox()
-		end,
-	})
-
-	MainTab:Toggle({
-		Title = "Show Range Hitbox",
-		Value = false,
-		Callback = function(v)
-			Config.ShowHitbox = v
-			syncHitbox()
-		end,
-	})
-
-	MainTab:Dropdown({
-		Title = "Hitbox Range Mode",
-		Values = { "Auto", "Pickup", "Kill" },
-		Value = "Auto",
-		Callback = function(v)
-			Config.HitboxMode = tostring(v or "Auto")
-			syncHitbox()
-		end,
-	})
-
-	CombatTab:Toggle({
-		Title = "Kill NPC in Range",
-		Value = false,
-		Callback = function(v)
-			Config.KillNPC = v
-			syncHitbox()
-		end,
-	})
-
-	CombatTab:Slider({
-		Title = "Kill Range",
-		Value = { Min = 10, Max = 500, Default = 60 },
-		Callback = function(v)
-			Config.KillRange = tonumber(v) or 60
-			syncHitbox()
-		end,
-	})
+	CombatTab:Toggle({ Title = "Kill NPC in Range", Value = false, Callback = function(v) Config.KillNPC = v; syncHitbox() end })
+	CombatTab:Slider({ Title = "Kill Range", Value = { Min = 10, Max = 500, Default = 60 }, Callback = function(v) Config.KillRange = tonumber(v) or 60; syncHitbox() end })
 
 	SkinTab:Toggle({
 		Title = "Virtual Skin (<= 70 HP)",
@@ -683,6 +675,8 @@ if Window then
 	})
 end
 
+ensureShiftButton()
+
 Workspace.DescendantAdded:Connect(function(obj)
 	if Config.InstantPP and obj:IsA("ProximityPrompt") then
 		SavedPP[obj] = obj.HoldDuration
@@ -692,9 +686,7 @@ end)
 
 task.spawn(function()
 	while task.wait(2.0) do
-		if Config.AutoPresent and not Busy then
-			runPresentCycle()
-		end
+		if Config.AutoPresent and not Busy then runPresentCycle() end
 	end
 end)
 
@@ -703,6 +695,18 @@ task.spawn(function()
 		stepRangePickup()
 		stepKillNPC()
 	end
+end)
+
+RunService.RenderStepped:Connect(function()
+	local folder = Workspace:FindFirstChild("VirtualSkin_" .. player.Name)
+	if folder then
+		for _, p in ipairs(folder:GetDescendants()) do
+			if p:IsA("BasePart") then
+				pcall(function() p.LocalTransparencyModifier = 0 end)
+			end
+		end
+	end
+	stepMobileShiftLock()
 end)
 
 RunService.Heartbeat:Connect(syncHitbox)
