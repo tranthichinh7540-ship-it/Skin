@@ -64,9 +64,11 @@ local originalDisplayName = player.DisplayName
 local morphLockedChar = nil
 local charConns = {}
 
-local shiftGui, shiftBtn, crosshairLbl
+local shiftGui, shiftBtn, crosshairLbl, mouseCoverBtn
 local savedAutoRotate = nil
 local shiftToggleCallback = nil
+local lastMouseBehavior = nil
+local lastMouseIconEnabled = nil
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
@@ -436,6 +438,57 @@ player.CharacterAdded:Connect(function(char)
 	task.spawn(applyFullSkin, char)
 end)
 
+local function isMenuOpen()
+	local okOpen, val = pcall(function()
+		return Window and Window.Opened
+	end)
+	return okOpen and val == true
+end
+
+local function ensureMouseCover()
+	if not shiftGui or not shiftGui.Parent then return end
+	if mouseCoverBtn and mouseCoverBtn.Parent then return end
+	mouseCoverBtn = Instance.new("ImageButton")
+	mouseCoverBtn.Name = "DeltaShiftMouseCover"
+	mouseCoverBtn.Size = UDim2.fromScale(1, 1)
+	mouseCoverBtn.BackgroundTransparency = 1
+	mouseCoverBtn.Image = ""
+	mouseCoverBtn.Active = true
+	mouseCoverBtn.Modal = true
+	mouseCoverBtn.ZIndex = 50
+	mouseCoverBtn.Visible = false
+	mouseCoverBtn.Parent = shiftGui
+end
+
+local function applyCursorLockState(locked)
+	ensureMouseCover()
+	if locked then
+		if lastMouseBehavior == nil then
+			pcall(function() lastMouseBehavior = UserInputService.MouseBehavior end)
+		end
+		if lastMouseIconEnabled == nil then
+			pcall(function() lastMouseIconEnabled = UserInputService.MouseIconEnabled end)
+		end
+		pcall(function()
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+			UserInputService.MouseIconEnabled = false
+		end)
+		if mouseCoverBtn then
+			mouseCoverBtn.Visible = not isMenuOpen()
+		end
+	else
+		if mouseCoverBtn then mouseCoverBtn.Visible = false end
+		pcall(function()
+			UserInputService.MouseIconEnabled = (lastMouseIconEnabled ~= nil) and lastMouseIconEnabled or true
+			if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+				UserInputService.MouseBehavior = lastMouseBehavior or Enum.MouseBehavior.Default
+			end
+		end)
+		lastMouseBehavior = nil
+		lastMouseIconEnabled = nil
+	end
+end
+
 local function syncShiftUI()
 	if shiftBtn then
 		shiftBtn.BackgroundColor3 = Config.PCShiftLock and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(22, 22, 22)
@@ -444,6 +497,7 @@ local function syncShiftUI()
 	if crosshairLbl then
 		crosshairLbl.Visible = Config.PCShiftLock and Config.ShowCrosshair
 	end
+	applyCursorLockState(Config.PCShiftLock)
 end
 
 local function ensureShiftUI()
@@ -468,6 +522,7 @@ local function ensureShiftUI()
 	shiftBtn.Font = Enum.Font.GothamBold
 	shiftBtn.TextSize = 12
 	shiftBtn.Text = "SL"
+	shiftBtn.ZIndex = 60
 	shiftBtn.Parent = shiftGui
 	Instance.new("UICorner", shiftBtn).CornerRadius = UDim.new(1, 0)
 
@@ -481,8 +536,11 @@ local function ensureShiftUI()
 	crosshairLbl.Font = Enum.Font.GothamBold
 	crosshairLbl.TextSize = 18
 	crosshairLbl.Text = "+"
+	crosshairLbl.ZIndex = 55
 	crosshairLbl.Visible = false
 	crosshairLbl.Parent = shiftGui
+
+	ensureMouseCover()
 
 	shiftBtn.MouseButton1Click:Connect(function()
 		Config.PCShiftLock = not Config.PCShiftLock
@@ -503,7 +561,7 @@ local function stepPCShiftLock()
 	if Config.PCShiftLock then
 		if savedAutoRotate == nil then savedAutoRotate = hum.AutoRotate end
 		hum.AutoRotate = false
-		pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter end)
+		applyCursorLockState(true)
 		hum.CameraOffset = hum.CameraOffset:Lerp(Config.ShiftLockOffset, 0.35)
 
 		local look = cam.CFrame.LookVector
@@ -516,11 +574,7 @@ local function stepPCShiftLock()
 			hum.AutoRotate = savedAutoRotate
 			savedAutoRotate = nil
 		end
-		pcall(function()
-			if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
-				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-			end
-		end)
+		applyCursorLockState(false)
 		if hum.CameraOffset.Magnitude > 0.01 then
 			hum.CameraOffset = hum.CameraOffset:Lerp(Vector3.zero, 0.35)
 		end
@@ -694,6 +748,7 @@ if Window then
 	MainTab:Slider({ Title = "Pickup Range", Value = { Min = 10, Max = 10000, Default = 120 }, Callback = function(v) Config.PickupRange = tonumber(v) or 120; syncHitbox() end })
 	MainTab:Toggle({ Title = "Show Range Hitbox", Value = false, Callback = function(v) Config.ShowHitbox = v; syncHitbox() end })
 	MainTab:Dropdown({ Title = "Hitbox Range Mode", Values = { "Auto", "Pickup", "Kill" }, Value = "Auto", Callback = function(v) Config.HitboxMode = tostring(v or "Auto"); syncHitbox() end })
+
 	local shiftToggle = MainTab:Toggle({
 		Title = "PC ShiftLock (LeftShift)",
 		Value = false,
