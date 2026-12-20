@@ -70,6 +70,7 @@ local RangePart = nil
 local Busy = false
 local TpLockUntil = 0
 local TpLockCFrame = nil
+local PlaceTpBusy = false
 
 local cachedShirtTpl, cachedPantsTpl
 local activeGen = 0
@@ -601,7 +602,6 @@ local function stepKillNPC()
 	end
 end
 
--- Quét các place (game con) có thể dịch chuyển sang
 local function fetchGamePlaces()
 	local places = {}
 	local seen = {}
@@ -633,18 +633,37 @@ local function fetchGamePlaces()
 	return places
 end
 
-local function teleportToPlace(placeId)
+local function teleportToPlace(placeId, statusLbl)
 	local id = tonumber(placeId)
-	if not id or id <= 0 then return end
-	pcall(function()
-		TeleportService:TeleportAsync(id, { LocalPlayer })
-	end)
-	pcall(function()
-		TeleportService:Teleport(id, LocalPlayer)
+	if not id or id <= 0 then
+		if statusLbl then statusLbl.Text = "PlaceId không hợp lệ" end
+		return
+	end
+	if PlaceTpBusy then return end
+	PlaceTpBusy = true
+
+	if statusLbl then statusLbl.Text = "Đang TP -> " .. tostring(id) .. "..." end
+
+	task.spawn(function()
+		local okAsync, errAsync = pcall(function()
+			TeleportService:TeleportAsync(id, { LocalPlayer })
+		end)
+
+		if not okAsync then
+			task.wait(0.35)
+			local okLegacy, errLegacy = pcall(function()
+				TeleportService:Teleport(id, LocalPlayer)
+			end)
+			if not okLegacy and statusLbl then
+				statusLbl.Text = "TP lỗi: " .. tostring(errLegacy or errAsync)
+			end
+		end
+
+		task.wait(2.5)
+		PlaceTpBusy = false
 	end)
 end
 
--- ESP Item Drop + Gradient + Scale chống phóng to khi đi xa
 local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
 
 local function isDropCandidate(obj)
@@ -1124,7 +1143,38 @@ local function buildMonoGUI()
 	comingSoon.Parent = pages.Map
 	Instance.new("UICorner", comingSoon).CornerRadius = UDim.new(0, 6)
 
-	-- Place (TP game / dịch chuyển sang place khác)
+	-- Place (TP game / dịch chuyển sang place khác + nhập PlaceId thủ công)
+	local placeInputRow = Instance.new("Frame")
+	placeInputRow.Size = UDim2.new(1, -6, 0, 34)
+	placeInputRow.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	placeInputRow.LayoutOrder = -1
+	placeInputRow.Parent = pages.Place
+	Instance.new("UICorner", placeInputRow).CornerRadius = UDim.new(0, 4)
+
+	local placeBox = Instance.new("TextBox")
+	placeBox.Size = UDim2.new(1, -86, 1, -8)
+	placeBox.Position = UDim2.fromOffset(6, 4)
+	placeBox.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
+	placeBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	placeBox.PlaceholderText = "Nhập PlaceId..."
+	placeBox.Text = ""
+	placeBox.Font = Enum.Font.Gotham
+	placeBox.TextSize = 11
+	placeBox.ClearTextOnFocus = false
+	placeBox.Parent = placeInputRow
+	Instance.new("UICorner", placeBox).CornerRadius = UDim.new(0, 4)
+
+	local manualTpBtn = Instance.new("TextButton")
+	manualTpBtn.Size = UDim2.fromOffset(72, 26)
+	manualTpBtn.Position = UDim2.new(1, -78, 0.5, -13)
+	manualTpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+	manualTpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	manualTpBtn.Font = Enum.Font.GothamBold
+	manualTpBtn.TextSize = 11
+	manualTpBtn.Text = "TP ID"
+	manualTpBtn.Parent = placeInputRow
+	Instance.new("UICorner", manualTpBtn).CornerRadius = UDim.new(0, 4)
+
 	local scanPlaceBtn = Instance.new("TextButton")
 	scanPlaceBtn.Size = UDim2.new(1, -6, 0, 32)
 	scanPlaceBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
@@ -1146,6 +1196,10 @@ local function buildMonoGUI()
 	placeStatus.Text = "Đang tải danh sách place..."
 	placeStatus.LayoutOrder = 1
 	placeStatus.Parent = pages.Place
+
+	manualTpBtn.MouseButton1Click:Connect(function()
+		teleportToPlace(placeBox.Text, placeStatus)
+	end)
 
 	local function refreshPlaces()
 		for _, child in ipairs(pages.Place:GetChildren()) do
@@ -1186,8 +1240,7 @@ local function buildMonoGUI()
 			Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
 
 			tpBtn.MouseButton1Click:Connect(function()
-				placeStatus.Text = "Đang TP sang: " .. p.name
-				teleportToPlace(p.placeId)
+				teleportToPlace(p.placeId, placeStatus)
 			end)
 		end
 	end
