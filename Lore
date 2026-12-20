@@ -25,15 +25,15 @@ local hookedWorkspace = false
 local charConns = {}
 
 local function clearCharConns()
-	for _, c in ipairs(charConns) do
-		pcall(function() c:Disconnect() end)
+	for i = #charConns, 1, -1 do
+		pcall(function() charConns[i]:Disconnect() end)
+		charConns[i] = nil
 	end
-	table.clear(charConns)
 end
 
 local function cleanupVirtualSkin()
 	local oldFolder = workspace:FindFirstChild("VirtualSkin_" .. player.Name)
-	if oldFolder then oldFolder:Destroy() end
+	if oldFolder then pcall(function() oldFolder:Destroy() end) end
 end
 
 local function loadBaseDescription()
@@ -54,15 +54,15 @@ local function colorClose(a, b)
 end
 
 local function hasMorphMarker(char)
-	for attr, val in pairs(char:GetAttributes()) do
-		local k = tostring(attr):lower()
-		if (k:find("morph") or k:find("disguise") or k:find("transform")) and (val == true or (type(val) == "string" and val ~= "")) then
+	for _, key in ipairs({ "Morph", "Morphed", "IsMorph", "Disguise" }) do
+		local ok, val = pcall(function() return char:GetAttribute(key) end)
+		if ok and (val == true or (type(val) == "string" and val ~= "")) then
 			return true
 		end
 	end
 	for _, child in ipairs(char:GetChildren()) do
 		local n = child.Name:lower()
-		if (n:find("morph") or n:find("disguise")) then
+		if n:find("morph") or n:find("disguise") then
 			if child:IsA("BoolValue") and child.Value == true then return true end
 			if child:IsA("StringValue") and child.Value ~= "" then return true end
 			if child:IsA("ObjectValue") and child.Value ~= nil then return true end
@@ -96,9 +96,7 @@ local function matchesOriginalSkin(char, hasApplied)
 		local pantsOk = (basePantsId == "" or basePantsId == "0") or (pants and extractId(pants.PantsTemplate) == extractId(cachedPantsTpl))
 		if not shirtOk or not pantsOk then return false end
 		local torso = char:FindFirstChild("Torso")
-		if torso and not colorClose(torso.Color, OUTFIT.SkinColor) then
-			return false
-		end
+		if torso and not colorClose(torso.Color, OUTFIT.SkinColor) then return false end
 		return true
 	end
 
@@ -116,7 +114,6 @@ local function matchesOriginalSkin(char, hasApplied)
 
 	local bc = char:FindFirstChildOfClass("BodyColors")
 	if bc and not colorClose(bc.TorsoColor3, desc.TorsoColor) then return false end
-
 	return true
 end
 
@@ -263,4 +260,144 @@ local function applyFaceMesh(char)
 	local mesh = root:IsA("SpecialMesh") and root or root:FindFirstChildWhichIsA("SpecialMesh", true)
 	if not mesh then pcall(function() root:Destroy() end) return end
 
-	local oldHeadMesh = head:FindFirstChildOfClass("Special
+	local oldHeadMesh = head:FindFirstChildOfClass("SpecialMesh")
+	if oldHeadMesh then
+		oldHeadMesh.MeshId = mesh.MeshId
+		if mesh.TextureId ~= "" then oldHeadMesh.TextureId = mesh.TextureId end
+		oldHeadMesh.Scale = mesh.Scale
+		pcall(function() root:Destroy() end)
+		return
+	end
+
+	local part = Instance.new("Part")
+	part.Name = "VirtualFaceMesh"
+	part.Size = Vector3.new(1.2, 1.2, 1.2)
+	part.CanCollide, part.Massless, part.Anchored = false, true, false
+	part.CFrame = head.CFrame
+	mesh.Parent = part
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0, weld.Part1, weld.Parent = head, part, part
+	part.Parent = head
+	if root ~= mesh then pcall(function() root:Destroy() end) end
+end
+
+local function applyKorblox(char)
+	local base = char:FindFirstChild("Right Leg")
+	if not base then return end
+	base.Transparency = 1
+	for _, d in ipairs(base:GetChildren()) do
+		if d:IsA("Decal") then d.Transparency = 1 end
+	end
+	local old = char:FindFirstChild("VirtualKorbloxMesh")
+	if old then old:Destroy() end
+
+	local k = Instance.new("MeshPart")
+	k.Name = "VirtualKorbloxMesh"
+	k.Size = Vector3.new(1, 1, 1)
+	k.CanCollide, k.Massless, k.Anchored = false, true, false
+	k.Parent = char
+	pcall(function()
+		k.MeshId = OUTFIT.KorbloxMeshId
+		k.TextureID = OUTFIT.KorbloxTextureId
+	end)
+	local weld = Instance.new("Weld")
+	weld.Part0, weld.Part1, weld.Parent = base, k, base
+	weld.C0 = CFrame.new(0, 0.65, 0) * CFrame.Angles(0, math.rad(180), 0)
+end
+
+local function spawnAndWeld(char, folder, entry, gen)
+	if gen ~= activeGen or not isDefaultAvatar(char) then return end
+	local targetPart = char:FindFirstChild(entry.AttachTo) or char:FindFirstChild("HumanoidRootPart")
+	if not targetPart then return end
+	local model = loadRoot(entry.Id)
+	if not model then return end
+	if gen ~= activeGen or not folder.Parent or not isDefaultAvatar(char) then
+		pcall(function() model:Destroy() end)
+		return
+	end
+	local handle = model:FindFirstChild("Handle", true) or model:FindFirstChildWhichIsA("BasePart", true)
+	if not handle then pcall(function() model:Destroy() end) return end
+
+	for _, p in ipairs(model:GetDescendants()) do
+		if p:IsA("BasePart") then p.CanCollide, p.Massless, p.Anchored = false, true, false end
+	end
+	local itemAtt = handle:FindFirstChildWhichIsA("Attachment")
+	local charAtt = itemAtt and targetPart:FindFirstChild(itemAtt.Name)
+	handle.CFrame = (itemAtt and charAtt) and (charAtt.WorldCFrame * itemAtt.CFrame:Inverse()) or targetPart.CFrame
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0, weld.Part1, weld.Parent = targetPart, handle, handle
+	model.Parent = folder
+end
+
+local function applyFullSkin(char)
+	activeGen += 1
+	local gen = activeGen
+	clearCharConns()
+
+	char:WaitForChild("HumanoidRootPart", 5)
+	local hum = char:WaitForChild("Humanoid", 5)
+	if gen ~= activeGen then return end
+
+	local applied = false
+	if not isAllowedAvatar(char, false) then
+		cleanupVirtualSkin()
+		return
+	end
+
+	cleanupVirtualSkin()
+	local folder = Instance.new("Folder")
+	folder.Name = "VirtualSkin_" .. player.Name
+	folder.Parent = workspace
+
+	hookOverheadNames(char)
+	applySkin(char)
+	applyClothing(char)
+	applyFaceMesh(char)
+	applyKorblox(char)
+	applied = true
+
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Accessory") then child:Destroy() end
+	end
+
+	for _, entry in ipairs(OUTFIT.Items) do
+		if gen ~= activeGen or not isAllowedAvatar(char, true) then
+			cleanupVirtualSkin()
+			return
+		end
+		task.spawn(spawnAndWeld, char, folder, entry, gen)
+	end
+
+	local function revalidate()
+		if gen ~= activeGen then return end
+		if not isAllowedAvatar(char, applied) then
+			activeGen += 1
+			clearCharConns()
+			cleanupVirtualSkin()
+		end
+	end
+
+	pcall(function()
+		table.insert(charConns, char.AttributeChanged:Connect(revalidate))
+	end)
+	table.insert(charConns, char.ChildAdded:Connect(function(c)
+		if c:IsA("BoolValue") or c:IsA("StringValue") or c:IsA("ObjectValue") then
+			task.defer(revalidate)
+		end
+	end))
+	table.insert(charConns, char.ChildRemoved:Connect(function(c)
+		if c:IsA("BasePart") or c:IsA("Shirt") or c:IsA("Pants") then
+			task.defer(revalidate)
+		end
+	end))
+	if hum then
+		table.insert(charConns, hum:GetPropertyChangedSignal("RigType"):Connect(revalidate))
+	end
+end
+
+if player.Character then task.spawn(applyFullSkin, player.Character) end
+player.CharacterAdded:Connect(function(char)
+	clearCharConns()
+	cleanupVirtualSkin()
+	task.spawn(applyFullSkin, char)
+end)
