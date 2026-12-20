@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
@@ -28,8 +29,9 @@ local Config = {
 	KillNPC = false,
 	KillRange = 60,
 	VirtualSkin = true,
-	MobileShiftLock = false,
+	PCShiftLock = false,
 	ShiftLockOffset = Vector3.new(1.75, 0, 0),
+	ShowCrosshair = true,
 }
 
 local OUTFIT = {
@@ -62,8 +64,9 @@ local originalDisplayName = player.DisplayName
 local morphLockedChar = nil
 local charConns = {}
 
-local shiftGui, shiftBtn
+local shiftGui, shiftBtn, crosshairLbl
 local savedAutoRotate = nil
+local shiftToggleCallback = nil
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
@@ -433,44 +436,76 @@ player.CharacterAdded:Connect(function(char)
 	task.spawn(applyFullSkin, char)
 end)
 
-local function ensureShiftButton()
-	if shiftGui and shiftGui.Parent then return end
+local function syncShiftUI()
+	if shiftBtn then
+		shiftBtn.BackgroundColor3 = Config.PCShiftLock and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(22, 22, 22)
+		shiftBtn.TextColor3 = Config.PCShiftLock and Color3.fromRGB(15, 15, 15) or Color3.fromRGB(255, 255, 255)
+	end
+	if crosshairLbl then
+		crosshairLbl.Visible = Config.PCShiftLock and Config.ShowCrosshair
+	end
+end
+
+local function ensureShiftUI()
+	if shiftGui and shiftGui.Parent then
+		syncShiftUI()
+		return
+	end
 	local pg = player:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
+
 	shiftGui = Instance.new("ScreenGui")
-	shiftGui.Name = "DeltaMobileShiftGui"
+	shiftGui.Name = "DeltaPCShiftLockGui"
 	shiftGui.ResetOnSpawn = false
+	shiftGui.IgnoreGuiInset = true
 	shiftGui.Parent = pg
 
 	shiftBtn = Instance.new("TextButton")
-	shiftBtn.Size = UDim2.fromOffset(52, 52)
-	shiftBtn.Position = UDim2.new(1, -72, 0.58, 0)
-	shiftBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	shiftBtn.Size = UDim2.fromOffset(44, 44)
+	shiftBtn.Position = UDim2.new(1, -64, 0.56, 0)
+	shiftBtn.BackgroundColor3 = Color3.fromRGB(22, 22, 22)
 	shiftBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	shiftBtn.Font = Enum.Font.GothamBold
 	shiftBtn.TextSize = 12
-	shiftBtn.Text = "LOCK"
+	shiftBtn.Text = "SL"
 	shiftBtn.Parent = shiftGui
 	Instance.new("UICorner", shiftBtn).CornerRadius = UDim.new(1, 0)
 
+	crosshairLbl = Instance.new("TextLabel")
+	crosshairLbl.Size = UDim2.fromOffset(24, 24)
+	crosshairLbl.AnchorPoint = Vector2.new(0.5, 0.5)
+	crosshairLbl.Position = UDim2.fromScale(0.5, 0.5)
+	crosshairLbl.BackgroundTransparency = 1
+	crosshairLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+	crosshairLbl.TextStrokeTransparency = 0.35
+	crosshairLbl.Font = Enum.Font.GothamBold
+	crosshairLbl.TextSize = 18
+	crosshairLbl.Text = "+"
+	crosshairLbl.Visible = false
+	crosshairLbl.Parent = shiftGui
+
 	shiftBtn.MouseButton1Click:Connect(function()
-		Config.MobileShiftLock = not Config.MobileShiftLock
-		shiftBtn.BackgroundColor3 = Config.MobileShiftLock and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(20, 20, 20)
-		shiftBtn.TextColor3 = Config.MobileShiftLock and Color3.fromRGB(15, 15, 15) or Color3.fromRGB(255, 255, 255)
+		Config.PCShiftLock = not Config.PCShiftLock
+		if shiftToggleCallback then pcall(shiftToggleCallback, Config.PCShiftLock) end
+		syncShiftUI()
 	end)
+
+	syncShiftUI()
 end
 
-local function stepMobileShiftLock()
+local function stepPCShiftLock()
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local cam = Workspace.CurrentCamera
 	if not hum or not hrp or not cam then return end
 
-	if Config.MobileShiftLock then
+	if Config.PCShiftLock then
 		if savedAutoRotate == nil then savedAutoRotate = hum.AutoRotate end
 		hum.AutoRotate = false
+		pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter end)
 		hum.CameraOffset = hum.CameraOffset:Lerp(Config.ShiftLockOffset, 0.35)
+
 		local look = cam.CFrame.LookVector
 		local flat = Vector3.new(look.X, 0, look.Z)
 		if flat.Magnitude > 0.001 then
@@ -481,6 +516,11 @@ local function stepMobileShiftLock()
 			hum.AutoRotate = savedAutoRotate
 			savedAutoRotate = nil
 		end
+		pcall(function()
+			if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			end
+		end)
 		if hum.CameraOffset.Magnitude > 0.01 then
 			hum.CameraOffset = hum.CameraOffset:Lerp(Vector3.zero, 0.35)
 		end
@@ -654,7 +694,28 @@ if Window then
 	MainTab:Slider({ Title = "Pickup Range", Value = { Min = 10, Max = 10000, Default = 120 }, Callback = function(v) Config.PickupRange = tonumber(v) or 120; syncHitbox() end })
 	MainTab:Toggle({ Title = "Show Range Hitbox", Value = false, Callback = function(v) Config.ShowHitbox = v; syncHitbox() end })
 	MainTab:Dropdown({ Title = "Hitbox Range Mode", Values = { "Auto", "Pickup", "Kill" }, Value = "Auto", Callback = function(v) Config.HitboxMode = tostring(v or "Auto"); syncHitbox() end })
-	MainTab:Toggle({ Title = "Mobile ShiftLock", Value = false, Callback = function(v) Config.MobileShiftLock = v; ensureShiftButton() end })
+	local shiftToggle = MainTab:Toggle({
+		Title = "PC ShiftLock (LeftShift)",
+		Value = false,
+		Callback = function(v)
+			Config.PCShiftLock = v
+			ensureShiftUI()
+			syncShiftUI()
+		end,
+	})
+	shiftToggleCallback = function(v)
+		pcall(function()
+			if shiftToggle and shiftToggle.Set then shiftToggle:Set(v) end
+		end)
+	end
+	MainTab:Toggle({
+		Title = "Center Crosshair",
+		Value = true,
+		Callback = function(v)
+			Config.ShowCrosshair = v
+			syncShiftUI()
+		end,
+	})
 
 	CombatTab:Toggle({ Title = "Kill NPC in Range", Value = false, Callback = function(v) Config.KillNPC = v; syncHitbox() end })
 	CombatTab:Slider({ Title = "Kill Range", Value = { Min = 10, Max = 500, Default = 60 }, Callback = function(v) Config.KillRange = tonumber(v) or 60; syncHitbox() end })
@@ -675,7 +736,16 @@ if Window then
 	})
 end
 
-ensureShiftButton()
+ensureShiftUI()
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.LeftShift then
+		Config.PCShiftLock = not Config.PCShiftLock
+		if shiftToggleCallback then pcall(shiftToggleCallback, Config.PCShiftLock) end
+		syncShiftUI()
+	end
+end)
 
 Workspace.DescendantAdded:Connect(function(obj)
 	if Config.InstantPP and obj:IsA("ProximityPrompt") then
@@ -706,7 +776,7 @@ RunService.RenderStepped:Connect(function()
 			end
 		end
 	end
-	stepMobileShiftLock()
+	stepPCShiftLock()
 end)
 
 RunService.Heartbeat:Connect(syncHitbox)
