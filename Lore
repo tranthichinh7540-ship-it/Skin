@@ -13,7 +13,7 @@ pcall(function()
 	end
 end)
 
-local Config = {
+local DEFAULTS = {
 	InstantPP = false,
 	AutoPresent = false,
 	RangePickup = false,
@@ -23,12 +23,32 @@ local Config = {
 	KillNPC = false,
 	KillRange = 60,
 	VirtualSkin = true,
+	SpeedWalkLoop = false,
+	WalkSpeed = 28,
+	JumpBoost = false,
+	JumpPower = 65,
+}
+
+local Config = {
+	InstantPP = DEFAULTS.InstantPP,
+	AutoPresent = DEFAULTS.AutoPresent,
+	RangePickup = DEFAULTS.RangePickup,
+	PickupRange = DEFAULTS.PickupRange,
+	ShowHitbox = DEFAULTS.ShowHitbox,
+	HitboxMode = DEFAULTS.HitboxMode,
+	KillNPC = DEFAULTS.KillNPC,
+	KillRange = DEFAULTS.KillRange,
+	VirtualSkin = DEFAULTS.VirtualSkin,
+	SpeedWalkLoop = DEFAULTS.SpeedWalkLoop,
+	WalkSpeed = DEFAULTS.WalkSpeed,
+	JumpBoost = DEFAULTS.JumpBoost,
+	JumpPower = DEFAULTS.JumpPower,
 }
 
 local OUTFIT = {
 	DisplayName = "TRUE",
 	ExactHp = 70,
-	HpEpsilon = 0.01,
+	HpEpsilon = 0.05,
 	SkinColor = Color3.fromRGB(255, 226, 205),
 	ShirtId = 84140139348724,
 	PantsId = 123326655196662,
@@ -47,37 +67,21 @@ local OUTFIT = {
 local SavedPP = {}
 local RangePart = nil
 local Busy = false
+local TpBypassUntil = 0
+local TpTargetCFrame = nil
 
 local cachedShirtTpl, cachedPantsTpl
-local baseDesc
 local activeGen = 0
 local hookedWorkspace = false
 local originalDisplayName = player.DisplayName
-local morphLockedChar = nil
 local charConns = {}
+local uiRefreshFn = nil
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
 		pcall(function() charConns[i]:Disconnect() end)
 		charConns[i] = nil
 	end
-end
-
-local function extractId(url)
-	return tostring(url or ""):match("%d+") or ""
-end
-
-local function colorClose(a, b)
-	return (math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B)) < 0.08
-end
-
-local function loadBaseDescription()
-	if baseDesc then return baseDesc end
-	local okDesc, desc = pcall(function()
-		return Players:GetHumanoidDescriptionFromUserId(player.UserId)
-	end)
-	if okDesc and desc then baseDesc = desc end
-	return baseDesc
 end
 
 local function clearKorblox(char)
@@ -108,29 +112,12 @@ end
 local function isAllowedChar(char)
 	if not Config.VirtualSkin then return false end
 	if not char or not char.Parent or char.Name ~= player.Name then return false end
-	if morphLockedChar == char then return false end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.RigType ~= Enum.HumanoidRigType.R6 then return false end
 	if not isExactHp(hum) then return false end
 	for _, name in ipairs({ "HumanoidRootPart", "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }) do
 		if not char:FindFirstChild(name) then return false end
 	end
-	return true
-end
-
-local function matchesOriginalSkin(char)
-	local desc = loadBaseDescription()
-	if not desc then return true end
-	local shirt = char:FindFirstChildOfClass("Shirt")
-	local pants = char:FindFirstChildOfClass("Pants")
-	local sId = shirt and extractId(shirt.ShirtTemplate) or ""
-	local pId = pants and extractId(pants.PantsTemplate) or ""
-	local baseShirtId = extractId(desc.Shirt)
-	local basePantsId = extractId(desc.Pants)
-	if baseShirtId ~= "" and baseShirtId ~= "0" and sId ~= "" and sId ~= baseShirtId then return false end
-	if basePantsId ~= "" and basePantsId ~= "0" and pId ~= "" and pId ~= basePantsId then return false end
-	local bc = char:FindFirstChildOfClass("BodyColors")
-	if bc and not colorClose(bc.TorsoColor3, desc.TorsoColor) then return false end
 	return true
 end
 
@@ -367,28 +354,33 @@ local function applyFullSkin(char)
 		return
 	end
 
-	char:WaitForChild("HumanoidRootPart", 5)
-	local hum = char:WaitForChild("Humanoid", 5)
+	char:WaitForChild("HumanoidRootPart", 6)
+	local hum = char:WaitForChild("Humanoid", 6)
 	if gen ~= activeGen then return end
 
-	local function lockNonExactHp()
-		morphLockedChar = char
+	local function pauseForMorph()
 		activeGen = activeGen + 1
-		clearConns()
 		cleanupVirtualSkin(char)
 	end
 
 	if hum then
 		table.insert(charConns, hum:GetPropertyChangedSignal("MaxHealth"):Connect(function()
-			if gen == activeGen and not isExactHp(hum) then lockNonExactHp() end
+			if not Config.VirtualSkin then return end
+			if isExactHp(hum) then
+				task.defer(applyFullSkin, char)
+			else
+				pauseForMorph()
+			end
 		end))
 		table.insert(charConns, hum:GetPropertyChangedSignal("RigType"):Connect(function()
-			if gen == activeGen and hum.RigType ~= Enum.HumanoidRigType.R6 then lockNonExactHp() end
+			if hum.RigType ~= Enum.HumanoidRigType.R6 then
+				pauseForMorph()
+			end
 		end))
 	end
 
-	if not isAllowedChar(char) or not matchesOriginalSkin(char) then
-		lockNonExactHp()
+	if not isAllowedChar(char) then
+		cleanupVirtualSkin(char)
 		return
 	end
 
@@ -409,7 +401,7 @@ local function applyFullSkin(char)
 
 	for _, entry in ipairs(OUTFIT.Items) do
 		if gen ~= activeGen or not isAllowedChar(char) then
-			lockNonExactHp()
+			cleanupVirtualSkin(char)
 			return
 		end
 		task.spawn(spawnAndWeld, char, folder, entry, gen)
@@ -418,10 +410,9 @@ end
 
 if player.Character then task.spawn(applyFullSkin, player.Character) end
 player.CharacterAdded:Connect(function(char)
-	if morphLockedChar == char then morphLockedChar = nil end
 	clearConns()
 	cleanupVirtualSkin(char)
-	task.spawn(applyFullSkin, char)
+	task.defer(applyFullSkin, char)
 end)
 
 local function getRoot()
@@ -522,6 +513,31 @@ local function syncHitbox()
 	RangePart.CFrame = root.CFrame
 end
 
+local function teleportBypass(cf)
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not root or not cf then return end
+
+	if hum and hum.Sit then
+		hum.Sit = false
+		task.wait(0.05)
+	end
+
+	TpTargetCFrame = cf
+	TpBypassUntil = os.clock() + 0.85
+
+	for _ = 1, 3 do
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			char:PivotTo(cf)
+			root.CFrame = cf
+		end)
+		RunService.Heartbeat:Wait()
+	end
+end
+
 local function runPresentCycle()
 	if Busy then return end
 	local root = getRoot()
@@ -535,13 +551,13 @@ local function runPresentCycle()
 	for _, item in ipairs(targets) do
 		if not Config.AutoPresent then break end
 		if item.obj and item.obj.Parent and item.prompt and item.prompt.Parent then
-			root.CFrame = CFrame.new(item.pos + Vector3.new(0, 3, 0))
-			task.wait(0.5)
+			teleportBypass(CFrame.new(item.pos + Vector3.new(0, 3, 0)))
+			task.wait(0.35)
 			firePrompt(item.prompt)
-			task.wait(0.5)
+			task.wait(0.35)
 		end
 	end
-	root.CFrame = origin
+	teleportBypass(origin)
 	if not prevPP then setInstantPP(false) end
 	Busy = false
 end
@@ -639,14 +655,36 @@ local function scanMaps()
 	return results
 end
 
-local function teleportToCFrame(cf)
+local function applyMovementStats()
 	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not root or not cf then return end
-	pcall(function()
-		char:PivotTo(cf)
-	end)
-	root.CFrame = cf
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	if Config.SpeedWalkLoop then
+		hum.WalkSpeed = Config.WalkSpeed
+	end
+	if Config.JumpBoost then
+		hum.UseJumpPower = true
+		hum.JumpPower = Config.JumpPower
+	end
+end
+
+local function resetDefaults()
+	for k, v in pairs(DEFAULTS) do
+		Config[k] = v
+	end
+	setInstantPP(false)
+	syncHitbox()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.WalkSpeed = 16
+		hum.UseJumpPower = true
+		hum.JumpPower = 50
+	end
+	if Config.VirtualSkin and char then
+		task.spawn(applyFullSkin, char)
+	end
+	if uiRefreshFn then uiRefreshFn() end
 end
 
 local function buildMonoGUI()
@@ -662,8 +700,8 @@ local function buildMonoGUI()
 	gui.Parent = pg
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(410, 320)
-	main.Position = UDim2.new(0.5, -205, 0.5, -160)
+	main.Size = UDim2.fromOffset(420, 340)
+	main.Position = UDim2.new(0.5, -210, 0.5, -170)
 	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -679,7 +717,7 @@ local function buildMonoGUI()
 	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 6)
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -80, 1, 0)
+	title.Size = UDim2.new(1, -150, 1, 0)
 	title.Position = UDim2.fromOffset(12, 0)
 	title.BackgroundTransparency = 1
 	title.Text = "DELTA // MONO"
@@ -688,6 +726,18 @@ local function buildMonoGUI()
 	title.TextSize = 13
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = top
+
+	local resetBtn = Instance.new("TextButton")
+	resetBtn.Size = UDim2.fromOffset(66, 24)
+	resetBtn.Position = UDim2.new(1, -138, 0.5, -12)
+	resetBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+	resetBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	resetBtn.Font = Enum.Font.GothamBold
+	resetBtn.TextSize = 11
+	resetBtn.Text = "RESET"
+	resetBtn.Parent = top
+	Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 4)
+	resetBtn.MouseButton1Click:Connect(resetDefaults)
 
 	local minBtn = Instance.new("TextButton")
 	minBtn.Size = UDim2.fromOffset(28, 24)
@@ -778,13 +828,13 @@ local function buildMonoGUI()
 		end
 	end
 
-	for _, name in ipairs({ "Main", "NPC", "Map", "Skin" }) do
+	for _, name in ipairs({ "Main", "Move", "NPC", "Map", "Skin" }) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 92, 1, 0)
+		b.Size = UDim2.new(0, 74, 1, 0)
 		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
 		b.TextColor3 = Color3.fromRGB(235, 235, 235)
 		b.Font = Enum.Font.GothamBold
-		b.TextSize = 12
+		b.TextSize = 11
 		b.Text = name
 		b.Parent = tabBar
 		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
@@ -793,7 +843,9 @@ local function buildMonoGUI()
 		b.MouseButton1Click:Connect(function() selectTab(name) end)
 	end
 
-	local function addToggle(parent, label, initial, cb)
+	local refreshers = {}
+
+	local function addToggle(parent, label, key, cb)
 		local row = Instance.new("TextButton")
 		row.Size = UDim2.new(1, -6, 0, 34)
 		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
@@ -812,7 +864,6 @@ local function buildMonoGUI()
 		txt.TextXAlignment = Enum.TextXAlignment.Left
 		txt.Parent = row
 
-		local state = initial
 		local badge = Instance.new("TextLabel")
 		badge.Size = UDim2.fromOffset(52, 22)
 		badge.Position = UDim2.new(1, -60, 0.5, -11)
@@ -822,20 +873,22 @@ local function buildMonoGUI()
 		Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
 
 		local function paint()
+			local state = Config[key]
 			badge.Text = state and "ON" or "OFF"
 			badge.BackgroundColor3 = state and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(38, 38, 38)
 			badge.TextColor3 = state and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(190, 190, 190)
 		end
 		paint()
+		table.insert(refreshers, paint)
 
 		row.MouseButton1Click:Connect(function()
-			state = not state
+			Config[key] = not Config[key]
 			paint()
-			cb(state)
+			if cb then cb(Config[key]) end
 		end)
 	end
 
-	local function addNumberRow(parent, label, defaultVal, minVal, maxVal, step, cb)
+	local function addNumberRow(parent, label, key, minVal, maxVal, step, cb)
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, -6, 0, 34)
 		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
@@ -846,14 +899,18 @@ local function buildMonoGUI()
 		txt.Size = UDim2.new(1, -125, 1, 0)
 		txt.Position = UDim2.fromOffset(10, 0)
 		txt.BackgroundTransparency = 1
-		txt.Text = label .. ": " .. tostring(defaultVal)
 		txt.TextColor3 = Color3.fromRGB(240, 240, 240)
 		txt.Font = Enum.Font.Gotham
 		txt.TextSize = 12
 		txt.TextXAlignment = Enum.TextXAlignment.Left
 		txt.Parent = row
 
-		local val = defaultVal
+		local function paint()
+			txt.Text = label .. ": " .. tostring(Config[key])
+		end
+		paint()
+		table.insert(refreshers, paint)
+
 		local function makeStepBtn(sym, xOff, delta)
 			local btn = Instance.new("TextButton")
 			btn.Size = UDim2.fromOffset(52, 22)
@@ -866,9 +923,9 @@ local function buildMonoGUI()
 			btn.Parent = row
 			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
 			btn.MouseButton1Click:Connect(function()
-				val = math.clamp(val + delta, minVal, maxVal)
-				txt.Text = label .. ": " .. tostring(val)
-				cb(val)
+				Config[key] = math.clamp(Config[key] + delta, minVal, maxVal)
+				paint()
+				if cb then cb(Config[key]) end
 			end)
 		end
 		makeStepBtn("+" .. step, -58, step)
@@ -876,31 +933,42 @@ local function buildMonoGUI()
 	end
 
 	local modes = { "Auto", "Pickup", "Kill" }
-	local modeIdx = 1
 	local modeRow = Instance.new("TextButton")
 	modeRow.Size = UDim2.new(1, -6, 0, 34)
 	modeRow.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
 	modeRow.TextColor3 = Color3.fromRGB(240, 240, 240)
 	modeRow.Font = Enum.Font.GothamBold
 	modeRow.TextSize = 12
-	modeRow.Text = "Hitbox Mode: Auto"
 	modeRow.Parent = pages.Main
 	Instance.new("UICorner", modeRow).CornerRadius = UDim.new(0, 4)
-	modeRow.MouseButton1Click:Connect(function()
-		modeIdx = (modeIdx % #modes) + 1
-		Config.HitboxMode = modes[modeIdx]
+	local function paintMode()
 		modeRow.Text = "Hitbox Mode: " .. Config.HitboxMode
+	end
+	paintMode()
+	table.insert(refreshers, paintMode)
+	modeRow.MouseButton1Click:Connect(function()
+		local idx = 1
+		for i, m in ipairs(modes) do
+			if m == Config.HitboxMode then idx = i break end
+		end
+		Config.HitboxMode = modes[(idx % #modes) + 1]
+		paintMode()
 		syncHitbox()
 	end)
 
-	addToggle(pages.Main, "Instant PP", false, function(v) Config.InstantPP = v; setInstantPP(v) end)
-	addToggle(pages.Main, "Auto Present (TP + Return)", false, function(v) Config.AutoPresent = v; if v then task.spawn(runPresentCycle) end end)
-	addToggle(pages.Main, "Range Pickup", false, function(v) Config.RangePickup = v; syncHitbox() end)
-	addNumberRow(pages.Main, "Pickup Range", Config.PickupRange, 10, 10000, 60, function(v) Config.PickupRange = v; syncHitbox() end)
-	addToggle(pages.Main, "Show Range Hitbox", false, function(v) Config.ShowHitbox = v; syncHitbox() end)
+	addToggle(pages.Main, "Instant PP", "InstantPP", function(v) setInstantPP(v) end)
+	addToggle(pages.Main, "Auto Present (TP + Return)", "AutoPresent", function(v) if v then task.spawn(runPresentCycle) end end)
+	addToggle(pages.Main, "Range Pickup", "RangePickup", function() syncHitbox() end)
+	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
+	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
-	addToggle(pages.NPC, "Kill NPC in Range", false, function(v) Config.KillNPC = v; syncHitbox() end)
-	addNumberRow(pages.NPC, "Kill Range", Config.KillRange, 10, 500, 20, function(v) Config.KillRange = v; syncHitbox() end)
+	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
+	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 150, 6, function() applyMovementStats() end)
+	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
+	addNumberRow(pages.Move, "JumpPower", "JumpPower", 50, 220, 15, function() applyMovementStats() end)
+
+	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
+	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
 	local scanBtn = Instance.new("TextButton")
 	scanBtn.Size = UDim2.new(1, -6, 0, 32)
@@ -966,7 +1034,7 @@ local function buildMonoGUI()
 
 			tpBtn.MouseButton1Click:Connect(function()
 				local targetCF = getAnchorCFrame(item.obj) or item.cf
-				teleportToCFrame(targetCF)
+				task.spawn(teleportBypass, targetCF)
 			end)
 		end
 	end
@@ -974,8 +1042,7 @@ local function buildMonoGUI()
 	scanBtn.MouseButton1Click:Connect(refreshMaps)
 	task.defer(refreshMaps)
 
-	addToggle(pages.Skin, "Virtual Skin (== 70 HP)", true, function(v)
-		Config.VirtualSkin = v
+	addToggle(pages.Skin, "Virtual Skin (== 70 HP)", "VirtualSkin", function(v)
 		if v then
 			if player.Character then task.spawn(applyFullSkin, player.Character) end
 		else
@@ -985,11 +1052,15 @@ local function buildMonoGUI()
 		end
 	end)
 
+	uiRefreshFn = function()
+		for _, fn in ipairs(refreshers) do fn() end
+	end
+
 	local minimized = false
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(220, 36) or UDim2.fromOffset(410, 320)
+		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(420, 340)
 		minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
@@ -1016,6 +1087,7 @@ task.spawn(function()
 	while task.wait(0.25) do
 		stepRangePickup()
 		stepKillNPC()
+		applyMovementStats()
 	end
 end)
 
@@ -1030,4 +1102,20 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
-RunService.Heartbeat:Connect(syncHitbox)
+RunService.Heartbeat:Connect(function()
+	syncHitbox()
+	applyMovementStats()
+	if TpTargetCFrame and os.clock() < TpBypassUntil then
+		local char = LocalPlayer.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if root then
+			pcall(function()
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = TpTargetCFrame
+			end)
+		end
+	else
+		TpTargetCFrame = nil
+	end
+end)
