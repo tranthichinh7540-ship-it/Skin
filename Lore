@@ -13,19 +13,6 @@ pcall(function()
 	end
 end)
 
-local ok, WindUI = pcall(function()
-	return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-end)
-
-local Window = ok and WindUI and WindUI:CreateWindow({
-	Title = "DELTA // MONO",
-	Author = "LuaU",
-	Folder = "DeltaMono",
-	Theme = "Dark",
-	Size = UDim2.fromOffset(540, 380),
-	Transparent = false,
-})
-
 local Config = {
 	InstantPP = false,
 	AutoPresent = false,
@@ -592,36 +579,285 @@ local function stepKillNPC()
 	end
 end
 
-if Window then
-	local MainTab = Window:Tab({ Title = "Main", Icon = "zap" })
-	local CombatTab = Window:Tab({ Title = "NPC", Icon = "swords" })
-	local SkinTab = Window:Tab({ Title = "Skin", Icon = "user" })
+-- Native Mono GUI (không phụ thuộc WindUI / ShortHub)
+local function buildMonoGUI()
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	if not pg then return end
+	local old = pg:FindFirstChild("DeltaMonoNativeGui")
+	if old then old:Destroy() end
 
-	MainTab:Toggle({ Title = "Instant PP", Value = false, Callback = function(v) Config.InstantPP = v; setInstantPP(v) end })
-	MainTab:Toggle({ Title = "Auto Present (TP + Return)", Value = false, Callback = function(v) Config.AutoPresent = v; if v then task.spawn(runPresentCycle) end end })
-	MainTab:Toggle({ Title = "Range Pickup", Value = false, Callback = function(v) Config.RangePickup = v; syncHitbox() end })
-	MainTab:Slider({ Title = "Pickup Range", Value = { Min = 10, Max = 10000, Default = 120 }, Callback = function(v) Config.PickupRange = tonumber(v) or 120; syncHitbox() end })
-	MainTab:Toggle({ Title = "Show Range Hitbox", Value = false, Callback = function(v) Config.ShowHitbox = v; syncHitbox() end })
-	MainTab:Dropdown({ Title = "Hitbox Range Mode", Values = { "Auto", "Pickup", "Kill" }, Value = "Auto", Callback = function(v) Config.HitboxMode = tostring(v or "Auto"); syncHitbox() end })
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "DeltaMonoNativeGui"
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = pg
 
-	CombatTab:Toggle({ Title = "Kill NPC in Range", Value = false, Callback = function(v) Config.KillNPC = v; syncHitbox() end })
-	CombatTab:Slider({ Title = "Kill Range", Value = { Min = 10, Max = 500, Default = 60 }, Callback = function(v) Config.KillRange = tonumber(v) or 60; syncHitbox() end })
+	local main = Instance.new("Frame")
+	main.Size = UDim2.fromOffset(390, 310)
+	main.Position = UDim2.new(0.5, -195, 0.5, -155)
+	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
+	main.BorderSizePixel = 0
+	main.Active = true
+	main.Parent = gui
+	Instance.new("UIStroke", main).Color = Color3.fromRGB(240, 240, 240)
+	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 6)
 
-	SkinTab:Toggle({
-		Title = "Virtual Skin (<= 70 HP)",
-		Value = true,
-		Callback = function(v)
-			Config.VirtualSkin = v
-			if v then
-				if player.Character then task.spawn(applyFullSkin, player.Character) end
-			else
-				activeGen = activeGen + 1
-				clearConns()
-				cleanupVirtualSkin(player.Character)
-			end
-		end,
-	})
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 36)
+	top.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	top.BorderSizePixel = 0
+	top.Parent = main
+	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 6)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -80, 1, 0)
+	title.Position = UDim2.fromOffset(12, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "DELTA // MONO"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 13
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = top
+
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.fromOffset(28, 24)
+	minBtn.Position = UDim2.new(1, -68, 0.5, -12)
+	minBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+	minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.TextSize = 13
+	minBtn.Text = "-"
+	minBtn.Parent = top
+	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 4)
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(28, 24)
+	closeBtn.Position = UDim2.new(1, -34, 0.5, -12)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 12
+	closeBtn.Text = "X"
+	closeBtn.Parent = top
+	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
+
+	-- Kéo thả mượt bằng InputBegan/Changed/Ended (chuột Bluetooth + touch)
+	local dragging, dragStart, startPos = false, nil, nil
+	top.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = main.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	local body = Instance.new("Frame")
+	body.Size = UDim2.new(1, -16, 1, -48)
+	body.Position = UDim2.fromOffset(8, 42)
+	body.BackgroundTransparency = 1
+	body.Parent = main
+
+	local tabBar = Instance.new("Frame")
+	tabBar.Size = UDim2.new(1, 0, 0, 28)
+	tabBar.BackgroundTransparency = 1
+	tabBar.Parent = body
+
+	local tabLayout = Instance.new("UIListLayout")
+	tabLayout.FillDirection = Enum.FillDirection.Horizontal
+	tabLayout.Padding = UDim.new(0, 6)
+	tabLayout.Parent = tabBar
+
+	local pages = {}
+	local tabBtns = {}
+
+	local function makePage(name)
+		local sf = Instance.new("ScrollingFrame")
+		sf.Name = name
+		sf.Size = UDim2.new(1, 0, 1, -36)
+		sf.Position = UDim2.fromOffset(0, 36)
+		sf.BackgroundTransparency = 1
+		sf.ScrollBarThickness = 4
+		sf.ScrollBarImageColor3 = Color3.fromRGB(220, 220, 220)
+		sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+		sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		sf.Visible = false
+		sf.Parent = body
+
+		local list = Instance.new("UIListLayout")
+		list.Padding = UDim.new(0, 6)
+		list.Parent = sf
+		return sf
+	end
+
+	local function selectTab(name)
+		for k, p in pairs(pages) do p.Visible = (k == name) end
+		for k, b in pairs(tabBtns) do
+			local active = (k == name)
+			b.BackgroundColor3 = active and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(24, 24, 24)
+			b.TextColor3 = active and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(235, 235, 235)
+		end
+	end
+
+	for _, name in ipairs({ "Main", "NPC", "Skin" }) do
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(0, 118, 1, 0)
+		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+		b.TextColor3 = Color3.fromRGB(235, 235, 235)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 12
+		b.Text = name
+		b.Parent = tabBar
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+		tabBtns[name] = b
+		pages[name] = makePage(name)
+		b.MouseButton1Click:Connect(function() selectTab(name) end)
+	end
+
+	local function addToggle(parent, label, initial, cb)
+		local row = Instance.new("TextButton")
+		row.Size = UDim2.new(1, -6, 0, 34)
+		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+		row.Text = ""
+		row.Parent = parent
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.new(1, -74, 1, 0)
+		txt.Position = UDim2.fromOffset(10, 0)
+		txt.BackgroundTransparency = 1
+		txt.Text = label
+		txt.TextColor3 = Color3.fromRGB(240, 240, 240)
+		txt.Font = Enum.Font.Gotham
+		txt.TextSize = 12
+		txt.TextXAlignment = Enum.TextXAlignment.Left
+		txt.Parent = row
+
+		local state = initial
+		local badge = Instance.new("TextLabel")
+		badge.Size = UDim2.fromOffset(52, 22)
+		badge.Position = UDim2.new(1, -60, 0.5, -11)
+		badge.Font = Enum.Font.GothamBold
+		badge.TextSize = 11
+		badge.Parent = row
+		Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
+
+		local function paint()
+			badge.Text = state and "ON" or "OFF"
+			badge.BackgroundColor3 = state and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(38, 38, 38)
+			badge.TextColor3 = state and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(190, 190, 190)
+		end
+		paint()
+
+		row.MouseButton1Click:Connect(function()
+			state = not state
+			paint()
+			cb(state)
+		end)
+	end
+
+	local function addNumberRow(parent, label, defaultVal, minVal, maxVal, step, cb)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 34)
+		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+		row.Parent = parent
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.new(1, -125, 1, 0)
+		txt.Position = UDim2.fromOffset(10, 0)
+		txt.BackgroundTransparency = 1
+		txt.Text = label .. ": " .. tostring(defaultVal)
+		txt.TextColor3 = Color3.fromRGB(240, 240, 240)
+		txt.Font = Enum.Font.Gotham
+		txt.TextSize = 12
+		txt.TextXAlignment = Enum.TextXAlignment.Left
+		txt.Parent = row
+
+		local val = defaultVal
+		local function makeStepBtn(sym, xOff, delta)
+			local btn = Instance.new("TextButton")
+			btn.Size = UDim2.fromOffset(52, 22)
+			btn.Position = UDim2.new(1, xOff, 0.5, -11)
+			btn.BackgroundColor3 = Color3.fromRGB(38, 38, 38)
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			btn.Font = Enum.Font.GothamBold
+			btn.TextSize = 11
+			btn.Text = sym
+			btn.Parent = row
+			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+			btn.MouseButton1Click:Connect(function()
+				val = math.clamp(val + delta, minVal, maxVal)
+				txt.Text = label .. ": " .. tostring(val)
+				cb(val)
+			end)
+		end
+		makeStepBtn("+" .. step, -58, step)
+		makeStepBtn("-" .. step, -114, -step)
+	end
+
+	local modes = { "Auto", "Pickup", "Kill" }
+	local modeIdx = 1
+	local modeRow = Instance.new("TextButton")
+	modeRow.Size = UDim2.new(1, -6, 0, 34)
+	modeRow.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	modeRow.TextColor3 = Color3.fromRGB(240, 240, 240)
+	modeRow.Font = Enum.Font.GothamBold
+	modeRow.TextSize = 12
+	modeRow.Text = "Hitbox Mode: Auto"
+	modeRow.Parent = pages.Main
+	Instance.new("UICorner", modeRow).CornerRadius = UDim.new(0, 4)
+	modeRow.MouseButton1Click:Connect(function()
+		modeIdx = (modeIdx % #modes) + 1
+		Config.HitboxMode = modes[modeIdx]
+		modeRow.Text = "Hitbox Mode: " .. Config.HitboxMode
+		syncHitbox()
+	end)
+
+	addToggle(pages.Main, "Instant PP", false, function(v) Config.InstantPP = v; setInstantPP(v) end)
+	addToggle(pages.Main, "Auto Present (TP + Return)", false, function(v) Config.AutoPresent = v; if v then task.spawn(runPresentCycle) end end)
+	addToggle(pages.Main, "Range Pickup", false, function(v) Config.RangePickup = v; syncHitbox() end)
+	addNumberRow(pages.Main, "Pickup Range", Config.PickupRange, 10, 10000, 60, function(v) Config.PickupRange = v; syncHitbox() end)
+	addToggle(pages.Main, "Show Range Hitbox", false, function(v) Config.ShowHitbox = v; syncHitbox() end)
+
+	addToggle(pages.NPC, "Kill NPC in Range", false, function(v) Config.KillNPC = v; syncHitbox() end)
+	addNumberRow(pages.NPC, "Kill Range", Config.KillRange, 10, 500, 20, function(v) Config.KillRange = v; syncHitbox() end)
+
+	addToggle(pages.Skin, "Virtual Skin (<= 70 HP)", true, function(v)
+		Config.VirtualSkin = v
+		if v then
+			if player.Character then task.spawn(applyFullSkin, player.Character) end
+		else
+			activeGen = activeGen + 1
+			clearConns()
+			cleanupVirtualSkin(player.Character)
+		end
+	end)
+
+	local minimized = false
+	minBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		body.Visible = not minimized
+		main.Size = minimized and UDim2.fromOffset(220, 36) or UDim2.fromOffset(390, 310)
+		minBtn.Text = minimized and "+" or "-"
+	end)
+	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+	selectTab("Main")
 end
+
+buildMonoGUI()
 
 Workspace.DescendantAdded:Connect(function(obj)
 	if Config.InstantPP and obj:IsA("ProximityPrompt") then
