@@ -1,0 +1,269 @@
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+local OUTFIT = {
+	SkinColor = Color3.fromRGB(255, 226, 205),
+	ShirtId = 84140139348724,
+	PantsId = 123326655196662,
+	FaceMeshId = 87762328143458,
+	TorsoId = 48474356,
+	KorbloxMeshId = "rbxassetid://14331410389",
+	KorbloxTextureId = "rbxassetid://14331410470",
+	Items = {
+		{ Id = 137455530493245, AttachTo = "Head" },
+		{ Id = 95939080828150,  AttachTo = "Head" },
+		{ Id = 132926520056906, AttachTo = "Head" },
+		{ Id = 113967459410193, AttachTo = "Right Arm" },
+		{ Id = 137719421244351, AttachTo = "Torso" },
+	},
+}
+
+local function loadRoot(assetId)
+	local ok, objs = pcall(function()
+		return game:GetObjects("rbxassetid://" .. tostring(assetId))
+	end)
+	if ok and objs and #objs > 0 then
+		return objs[1]
+	end
+	return nil
+end
+
+local function applySkinAndClothing(char)
+	local bc = char:FindFirstChildOfClass("BodyColors")
+	if bc then
+		local c = OUTFIT.SkinColor
+		bc.HeadColor3 = c
+		bc.TorsoColor3 = c
+		bc.LeftArmColor3 = c
+		bc.RightArmColor3 = c
+		bc.LeftLegColor3 = c
+		bc.RightLegColor3 = c
+	end
+
+	local shirtObj = loadRoot(OUTFIT.ShirtId)
+	if shirtObj and shirtObj:IsA("Shirt") and shirtObj.ShirtTemplate ~= "" then
+		local shirt = char:FindFirstChildOfClass("Shirt") or Instance.new("Shirt")
+		shirt.ShirtTemplate = shirtObj.ShirtTemplate
+		shirt.Parent = char
+		shirtObj:Destroy()
+	end
+
+	local pantsObj = loadRoot(OUTFIT.PantsId)
+	if pantsObj and pantsObj:IsA("Pants") and pantsObj.PantsTemplate ~= "" then
+		local pants = char:FindFirstChildOfClass("Pants") or Instance.new("Pants")
+		pants.PantsTemplate = pantsObj.PantsTemplate
+		pants.Parent = char
+		pantsObj:Destroy()
+	end
+end
+
+local function applyFaceMesh(char)
+	local head = char:FindFirstChild("Head")
+	if not head then return end
+
+	for _, child in ipairs(head:GetChildren()) do
+		if child:IsA("Decal") then
+			child.Transparency = 1
+		elseif child.Name == "VirtualFaceMesh" then
+			child:Destroy()
+		end
+	end
+
+	local root = loadRoot(OUTFIT.FaceMeshId)
+	if not root then return end
+
+	local mesh = root:IsA("SpecialMesh") and root or root:FindFirstChildWhichIsA("SpecialMesh", true)
+	if not mesh then
+		root:Destroy()
+		return
+	end
+
+	local oldHeadMesh = head:FindFirstChildOfClass("SpecialMesh")
+	if oldHeadMesh then
+		oldHeadMesh.MeshId = mesh.MeshId
+		if mesh.TextureId ~= "" then
+			oldHeadMesh.TextureId = mesh.TextureId
+		end
+		oldHeadMesh.Scale = mesh.Scale
+		root:Destroy()
+		return
+	end
+
+	local part = Instance.new("Part")
+	part.Name = "VirtualFaceMesh"
+	part.Size = Vector3.new(1.2, 1.2, 1.2)
+	part.CanCollide = false
+	part.Massless = true
+	part.Anchored = false
+	part.CFrame = head.CFrame
+
+	mesh.Parent = part
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = head
+	weld.Part1 = part
+	weld.Parent = part
+	part.Parent = head
+
+	if root ~= mesh then root:Destroy() end
+end
+
+local function applyTorso(char)
+	local torso = char:FindFirstChild("Torso")
+	if not torso then return end
+
+	local oldFake = workspace:FindFirstChild("VirtualTorso_" .. player.Name)
+	if oldFake then oldFake:Destroy() end
+
+	local root = loadRoot(OUTFIT.TorsoId)
+	if not root then return end
+
+	local charMesh = root:IsA("CharacterMesh") and root or root:FindFirstChildWhichIsA("CharacterMesh", true)
+	if charMesh then
+		for _, m in ipairs(char:GetChildren()) do
+			if m:IsA("CharacterMesh") and m.BodyPart == Enum.BodyPart.Torso then
+				m:Destroy()
+			end
+		end
+		charMesh.Parent = char
+		torso.Transparency = 0
+		if root ~= charMesh then root:Destroy() end
+		return
+	end
+
+	local meshPart = root:IsA("MeshPart") and root or root:FindFirstChildWhichIsA("MeshPart", true)
+	if meshPart then
+		torso.Transparency = 1
+		meshPart.CanCollide = false
+		meshPart.Massless = true
+		meshPart.Anchored = false
+		meshPart.CFrame = torso.CFrame
+
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = torso
+		weld.Part1 = meshPart
+		weld.Parent = meshPart
+
+		local folder = Instance.new("Folder")
+		folder.Name = "VirtualTorso_" .. player.Name
+		folder.Parent = workspace
+		meshPart.Parent = folder
+		if root ~= meshPart then root:Destroy() end
+		return
+	end
+
+	root:Destroy()
+end
+
+local function applyKorblox(char)
+	local base = char:FindFirstChild("RightUpperLeg") or char:FindFirstChild("Right Leg")
+	if not base then return end
+
+	for _, name in ipairs({ "RightUpperLeg", "RightLowerLeg", "RightFoot", "Right Leg" }) do
+		local p = char:FindFirstChild(name)
+		if p and p:IsA("BasePart") then
+			p.Transparency = 1
+			for _, d in ipairs(p:GetChildren()) do
+				if d:IsA("Decal") then d.Transparency = 1 end
+			end
+		end
+	end
+
+	local old = char:FindFirstChild("VirtualKorbloxMesh")
+	if old then old:Destroy() end
+
+	local k = Instance.new("MeshPart")
+	k.Name = "VirtualKorbloxMesh"
+	k.Size = Vector3.new(1, 1, 1)
+	k.CanCollide = false
+	k.Massless = true
+	k.Anchored = false
+	k.Parent = char
+
+	pcall(function()
+		k.MeshId = OUTFIT.KorbloxMeshId
+		k.TextureID = OUTFIT.KorbloxTextureId
+	end)
+
+	local weld = Instance.new("Weld")
+	weld.Part0 = base
+	weld.Part1 = k
+	weld.Parent = base
+
+	if char:FindFirstChild("RightUpperLeg") then
+		weld.C0 = CFrame.new(0.05, 0.20, -0.05) * CFrame.Angles(0, math.rad(180), 0)
+	else
+		weld.C0 = CFrame.new(0, 0.65, 0) * CFrame.Angles(0, math.rad(180), 0)
+	end
+end
+
+local function spawnAndWeld(char, folder, entry)
+	local targetPart = char:FindFirstChild(entry.AttachTo) or char:FindFirstChild("HumanoidRootPart")
+	if not targetPart then return end
+
+	local model = loadRoot(entry.Id)
+	if not model then return end
+
+	local handle = model:FindFirstChild("Handle", true) or model:FindFirstChildWhichIsA("BasePart", true)
+	if not handle then
+		model:Destroy()
+		return
+	end
+
+	for _, p in ipairs(model:GetDescendants()) do
+		if p:IsA("BasePart") then
+			p.CanCollide = false
+			p.Massless = true
+			p.Anchored = false
+		end
+	end
+
+	local itemAtt = handle:FindFirstChildWhichIsA("Attachment")
+	local charAtt = itemAtt and targetPart:FindFirstChild(itemAtt.Name)
+	if itemAtt and charAtt then
+		handle.CFrame = charAtt.WorldCFrame * itemAtt.CFrame:Inverse()
+	else
+		handle.CFrame = targetPart.CFrame
+	end
+
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = targetPart
+	weld.Part1 = handle
+	weld.Parent = handle
+	model.Parent = folder
+end
+
+local function applyFullSkin(char)
+	char:WaitForChild("HumanoidRootPart", 10)
+	char:WaitForChild("Humanoid", 10)
+	task.wait(0.4)
+
+	applySkinAndClothing(char)
+	applyFaceMesh(char)
+	applyTorso(char)
+	applyKorblox(char)
+
+	local oldFolder = workspace:FindFirstChild("VirtualSkin_" .. player.Name)
+	if oldFolder then oldFolder:Destroy() end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "VirtualSkin_" .. player.Name
+	folder.Parent = workspace
+
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Accessory") then
+			child:Destroy()
+		end
+	end
+
+	for _, entry in ipairs(OUTFIT.Items) do
+		spawnAndWeld(char, folder, entry)
+		task.wait(0.1)
+	end
+end
+
+if player.Character then
+	task.spawn(applyFullSkin, player.Character)
+end
+player.CharacterAdded:Connect(function(char)
+	task.spawn(applyFullSkin, char)
+end)
