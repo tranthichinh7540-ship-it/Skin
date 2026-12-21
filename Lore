@@ -1,8 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
-local TeleportService = game:GetService("TeleportService")
-local AssetService = game:GetService("AssetService")
 local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
 
@@ -47,6 +45,10 @@ local DEFAULTS = {
 	HitboxMode = "Auto",
 	KillNPC = false,
 	KillRange = 60,
+	ShowKillRange = false,
+	StunNPC = false,
+	StunRange = 80,
+	ShowStunRange = false,
 	VirtualSkin = true,
 	Noclip = false,
 	SpeedWalkLoop = false,
@@ -73,11 +75,7 @@ local DEFAULTS = {
 	TPHotkeyEnabled = true,
 	TPHotkeyCode = "T",
 	SelectedMapIdx = 1,
-	SkillCycleEnabled = true,
-	SkillHotkeyCode = "R",
-	SkillCDFallbackSec = 3.5,
-	SkillAutoEquip = false,
-	GodGuard = true,
+	GodMode = true,
 	BlockSkills = false,
 	StripSmoke = false,
 	FixLag = false,
@@ -86,13 +84,6 @@ local DEFAULTS = {
 
 local Config = {}
 for k, v in pairs(DEFAULTS) do Config[k] = v end
-
-local SkillSlotsEnabled = {
-	[1] = true,  [2] = true,  [3] = true,  [4] = true,  [5] = false,
-	[6] = false, [7] = false, [8] = false, [9] = false, [10] = false,
-}
-local SkillLastUsed = {}
-local SkillCursor = 0
 
 local OUTFIT = {
 	DisplayName = "TRUE",
@@ -118,11 +109,14 @@ local rng = Random.new()
 
 local SavedPP = {}
 local RangePart = nil
+local KillRangePart = nil
+local StunRangePart = nil
+local StunnedHumCache = {} -- [Model] = { hum = Humanoid, parent = Instance, ws = number, jp = number }
+
 local Busy = false
 local MorphBusy = false
 local TpBusy = false
 local TpCooldownUntil = 0
-local PlaceTpBusy = false
 local FloatUntil = 0
 local FloatAnchorY = nil
 local SavedPartCollide = {}
@@ -138,12 +132,11 @@ local activeGen = 0
 local hookedWorkspace = false
 local originalDisplayName = player.DisplayName
 local charConns = {}
-local guardConns = {}
-local lastGuardHp = nil
+local godConns = {}
+local lastGodHp = nil
 local uiRefreshFn = nil
 local mapSelectRefreshFn = nil
-local skillUiRefreshFn = nil
-local waitingKeybind = nil
+local waitingKeybind = false
 
 local espFolder = nil
 local espEntries = {}
@@ -529,28 +522,39 @@ local function stripWorldSmoke()
 	end
 end
 
-local function syncGuardState(char)
-	clearConnList(guardConns)
-	lastGuardHp = nil
+-- God Mode (như cũ: guard HP + clamp MaxHealth + BlockSkills + StripSmoke)
+local function syncGodMode(char)
+	clearConnList(godConns)
+	lastGodHp = nil
 	if not char then return end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		lastGuardHp = hum.Health
-		table.insert(guardConns, hum.HealthChanged:Connect(function(hp)
-			if not Config.GodGuard then lastGuardHp = hp; return end
-			local delta = hp - (lastGuardHp or hp)
-			if delta <= -10 then pushTpLog(string.format("GUARD d=%.0f hp=%.0f", delta, hp)) end
-			lastGuardHp = hp
+	if hum and Config.GodMode then
+		lastGodHp = hum.Health
+		table.insert(godConns, hum.HealthChanged:Connect(function(hp)
+			if not Config.GodMode then lastGodHp = hp; return end
+			local prev = lastGodHp or hp
+			if hp < prev and prev > 1 then
+				pcall(function()
+					hum.Health = math.max(hp, prev)
+				end)
+				pushTpLog(string.format("GOD guard %.0f->%.0f", hp, hum.Health))
+			end
+			lastGodHp = hum.Health
+		end))
+		table.insert(godConns, hum:GetPropertyChangedSignal("MaxHealth"):Connect(function()
+			if Config.GodMode and hum.MaxHealth < 1 then
+				pcall(function() hum.MaxHealth = OUTFIT.ExactHp end)
+			end
 		end))
 	end
-	table.insert(guardConns, char.AttributeChanged:Connect(function(attr)
-		if Config.GodGuard and attr == "CombatLog" and char:GetAttribute(attr) == true then
-			pushTpLog("GUARD CombatLog=true")
+	table.insert(godConns, char.AttributeChanged:Connect(function(attr)
+		if Config.GodMode and attr == "CombatLog" and char:GetAttribute(attr) == true then
+			pushTpLog("GOD CombatLog=true")
 		end
 	end))
 	if Config.BlockSkills or Config.StripSmoke then
 		for _, desc in ipairs(char:GetDescendants()) do neutralizeSkillDesc(desc) end
-		table.insert(guardConns, char.DescendantAdded:Connect(neutralizeSkillDesc))
+		table.insert(godConns, char.DescendantAdded:Connect(neutralizeSkillDesc))
 	end
 end
 
@@ -560,7 +564,7 @@ player.CharacterAdded:Connect(function(char)
 	clearConns()
 	cleanupVirtualSkin(char)
 	task.defer(applyFullSkin, char)
-	task.defer(syncGuardState, char)
+	task.defer(syncGodMode, char)
 end)
 
 local function getRoot()
@@ -589,88 +593,6 @@ local function stepNoclip()
 			if p.CanCollide then p.CanCollide = false end
 		end
 	end
-end
-
-local function getOrderedTools()
-	local tools = {}
-	local char = LocalPlayer.Character
-	local bp = player:FindFirstChildOfClass("Backpack")
-	if char then
-		for _, t in ipairs(char:GetChildren()) do if t:IsA("Tool") then table.insert(tools, t) end end
-	end
-	if bp then
-		for _, t in ipairs(bp:GetChildren()) do if t:IsA("Tool") then table.insert(tools, t) end end
-	end
-	table.sort(tools, function(a, b)
-		local sa = tonumber(string.match(a.Name, "%d+")) or 999
-		local sb = tonumber(string.match(b.Name, "%d+")) or 999
-		if sa ~= sb then return sa < sb end
-		return a.Name < b.Name
-	end)
-	return tools
-end
-
-local function getToolForSlot(slot)
-	local tools = getOrderedTools()
-	if #tools == 0 then return nil end
-	local prefix = tostring(slot)
-	for _, t in ipairs(tools) do
-		local low = string.lower(t.Name)
-		if low == prefix or string.sub(low, 1, #prefix + 1) == (prefix .. " ") or string.sub(low, 1, #prefix + 1) == (prefix .. ":") or string.sub(low, 1, #prefix + 1) == (prefix .. ".") then
-			return t
-		end
-	end
-	return tools[slot]
-end
-
-local function isToolOnCooldown(tool, slot)
-	if not tool then return false end
-	local now = os.clock()
-	local okAttr, cdVal = pcall(function()
-		return tool:GetAttribute("Cooldown") or tool:GetAttribute("CD") or tool:GetAttribute("CoolDown") or tool:GetAttribute("RemainCD")
-	end)
-	if okAttr and type(cdVal) == "number" and cdVal > 0.05 then return true, cdVal end
-	local okBool, onCd = pcall(function()
-		return tool:GetAttribute("OnCooldown") or tool:GetAttribute("InCooldown") or tool:GetAttribute("Cooling")
-	end)
-	if okBool and onCd == true then return true, Config.SkillCDFallbackSec end
-	local last = SkillLastUsed[slot] or SkillLastUsed[tool.Name]
-	if last and (now - last) < Config.SkillCDFallbackSec then return true, Config.SkillCDFallbackSec - (now - last) end
-	for _, d in ipairs(tool:GetDescendants()) do
-		if d:IsA("TextLabel") then
-			local txt = string.match(d.Text or "", "^%s*(%d+%.?%d*)%s*s?%s*$")
-			if txt and (tonumber(txt) or 0) > 0.05 then return true, tonumber(txt) end
-		end
-	end
-	return false, 0
-end
-
-local function switchToNextAvailableSkill(sourceTag)
-	if not Config.SkillCycleEnabled then return false end
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hum then return false end
-	local checked = 0
-	local chosenSlot, chosenTool = nil, nil
-	while checked < 10 do
-		SkillCursor = (SkillCursor % 10) + 1
-		checked = checked + 1
-		if SkillSlotsEnabled[SkillCursor] then
-			local t = getToolForSlot(SkillCursor)
-			if t and not isToolOnCooldown(t, SkillCursor) then
-				chosenSlot = SkillCursor; chosenTool = t; break
-			end
-		end
-	end
-	if not chosenTool then pushTpLog("SKILL[" .. (sourceTag or "R") .. "] All enabled slots on CD"); return false end
-	pcall(function()
-		if chosenTool.Parent ~= char then hum:EquipTool(chosenTool) end
-		if Config.SkillAutoEquip then chosenTool:Activate() end
-	end)
-	SkillLastUsed[chosenSlot] = os.clock(); SkillLastUsed[chosenTool.Name] = os.clock()
-	pushTpLog(string.format("SKILL[%s] Slot %d -> %s", sourceTag or "R", chosenSlot, chosenTool.Name))
-	if skillUiRefreshFn then skillUiRefreshFn() end
-	return true
 end
 
 local function cleanupAirMove()
@@ -827,6 +749,20 @@ local function findCharaMorphPart()
 	return nil
 end
 
+local function makeSphere(name, color, trans)
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Shape = Enum.PartType.Ball
+	p.Material = Enum.Material.ForceField
+	p.Color = color
+	p.Transparency = trans
+	p.Anchored = true
+	p.CanCollide = false
+	p.CastShadow = false
+	p.Parent = Workspace
+	return p
+end
+
 local function getActiveHitboxRadius()
 	if Config.HitboxMode == "Pickup" then return Config.PickupRange end
 	if Config.HitboxMode == "Kill" then return Config.KillRange end
@@ -838,17 +774,81 @@ end
 
 local function syncHitbox()
 	local root = getRoot()
-	if not Config.ShowHitbox or not root then
+	if not root then
 		if RangePart then RangePart:Destroy(); RangePart = nil end
+		if KillRangePart then KillRangePart:Destroy(); KillRangePart = nil end
+		if StunRangePart then StunRangePart:Destroy(); StunRangePart = nil end
 		return
 	end
-	if not RangePart then
-		RangePart = Instance.new("Part"); RangePart.Name = "DeltaRangeHitbox"; RangePart.Shape = Enum.PartType.Ball
-		RangePart.Material = Enum.Material.ForceField; RangePart.Color = Color3.fromRGB(255, 255, 255)
-		RangePart.Transparency = 0.72; RangePart.Anchored = true; RangePart.CanCollide = false; RangePart.CastShadow = false; RangePart.Parent = Workspace
+
+	if Config.ShowHitbox then
+		if not RangePart then RangePart = makeSphere("DeltaRangeHitbox", Color3.fromRGB(255, 255, 255), 0.72) end
+		local d = getActiveHitboxRadius() * 2
+		RangePart.Size = Vector3.new(d, d, d); RangePart.CFrame = root.CFrame
+	elseif RangePart then
+		RangePart:Destroy(); RangePart = nil
 	end
-	local d = getActiveHitboxRadius() * 2
-	RangePart.Size = Vector3.new(d, d, d); RangePart.CFrame = root.CFrame
+
+	if Config.ShowKillRange then
+		if not KillRangePart then KillRangePart = makeSphere("DeltaKillRange", Color3.fromRGB(235, 70, 70), 0.78) end
+		local d = Config.KillRange * 2
+		KillRangePart.Size = Vector3.new(d, d, d); KillRangePart.CFrame = root.CFrame
+	elseif KillRangePart then
+		KillRangePart:Destroy(); KillRangePart = nil
+	end
+
+	if Config.ShowStunRange then
+		if not StunRangePart then StunRangePart = makeSphere("DeltaStunRange", Color3.fromRGB(160, 215, 255), 0.76) end
+		local d = Config.StunRange * 2
+		StunRangePart.Size = Vector3.new(d, d, d); StunRangePart.CFrame = root.CFrame
+	elseif StunRangePart then
+		StunRangePart:Destroy(); StunRangePart = nil
+	end
+end
+
+-- Stun NPC: làm mất Humanoid của NPC trong StunRange (có backup để restore)
+local function restoreStunnedNPCs()
+	for model, info in pairs(StunnedHumCache) do
+		if info and info.hum and model and model.Parent then
+			pcall(function()
+				info.hum.Parent = info.parent or model
+				info.hum.WalkSpeed = info.ws or 16
+				info.hum.JumpPower = info.jp or 50
+			end)
+		end
+		StunnedHumCache[model] = nil
+	end
+end
+
+local function stepStunNPC()
+	if not Config.StunNPC then
+		if next(StunnedHumCache) ~= nil then restoreStunnedNPCs() end
+		return
+	end
+	local root = getRoot()
+	if not root then return end
+	local myChar = LocalPlayer.Character
+	for _, m in ipairs(Workspace:GetDescendants()) do
+		if m:IsA("Model") and m ~= myChar and not Players:GetPlayerFromCharacter(m) then
+			local hrp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
+			local hum = m:FindFirstChildOfClass("Humanoid")
+			if hrp and hum and (hrp.Position - root.Position).Magnitude <= Config.StunRange then
+				if not StunnedHumCache[m] then
+					StunnedHumCache[m] = {
+						hum = hum,
+						parent = m,
+						ws = hum.WalkSpeed,
+						jp = hum.JumpPower,
+					}
+					pcall(function()
+						hum.WalkSpeed = 0
+						hum.JumpPower = 0
+						hum.Parent = nil
+					end)
+				end
+			end
+		end
+	end
 end
 
 local function zeroPhysics(char, root)
@@ -1095,39 +1095,6 @@ local function stepKillNPC()
 	end
 end
 
-local function fetchGamePlaces()
-	local places, seen = {}, {}
-	local function addPlace(name, placeId)
-		local id = tonumber(placeId); if not id or id <= 0 or seen[id] then return end
-		seen[id] = true; table.insert(places, { name = tostring(name or ("Place " .. id)), placeId = id })
-	end
-	local ok, pages = pcall(function() return AssetService:GetGamePlacesAsync() end)
-	if ok and pages then
-		while true do
-			for _, item in ipairs(pages:GetCurrentPage()) do addPlace(item.Name, item.PlaceId) end
-			if pages.IsFinished then break end; pages:AdvanceToNextPageAsync()
-		end
-	end
-	if #places == 0 and game.PlaceId and game.PlaceId > 0 then addPlace("Current Place", game.PlaceId) end
-	return places
-end
-
-local function teleportToPlace(placeId, statusLbl)
-	local id = tonumber(placeId)
-	if not id or id <= 0 then if statusLbl then statusLbl.Text = "PlaceId không hợp lệ" end; return end
-	if PlaceTpBusy then return end; PlaceTpBusy = true
-	if statusLbl then statusLbl.Text = "Đang TP -> " .. tostring(id) .. "..." end
-	task.spawn(function()
-		local okAsync, errAsync = pcall(function() TeleportService:TeleportAsync(id, { LocalPlayer }) end)
-		if not okAsync then
-			task.wait(0.35)
-			local okLegacy, errLegacy = pcall(function() TeleportService:Teleport(id, LocalPlayer) end)
-			if not okLegacy and statusLbl then statusLbl.Text = "TP lỗi: " .. tostring(errLegacy or errAsync) end
-		end
-		task.wait(2.5); PlaceTpBusy = false
-	end)
-end
-
 local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
 
 local function isDropCandidate(obj)
@@ -1210,15 +1177,13 @@ end
 
 local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do Config[k] = v end
-	for i = 1, 10 do SkillSlotsEnabled[i] = (i <= 4) end
-	table.clear(SkillLastUsed); SkillCursor = 0
-	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = nil
-	restoreNoclip(); cleanupAirMove(); syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
-	local char = LocalPlayer.Character; syncGuardState(char)
+	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = false
+	restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
+	local char = LocalPlayer.Character; syncGodMode(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum then hum.WalkSpeed = 16; hum.UseJumpPower = true; hum.JumpPower = 50 end
 	if Config.VirtualSkin and char then task.spawn(applyFullSkin, char) end
-	if uiRefreshFn then uiRefreshFn() end; if mapSelectRefreshFn then mapSelectRefreshFn() end; if skillUiRefreshFn then skillUiRefreshFn() end
+	if uiRefreshFn then uiRefreshFn() end; if mapSelectRefreshFn then mapSelectRefreshFn() end
 end
 
 local function buildMonoGUI()
@@ -1324,8 +1289,8 @@ local function buildMonoGUI()
 		end
 	end
 
-	for _, name in ipairs({ "Main", "Move", "Aim", "God", "NPC", "Map", "Place", "ESP", "Skin", "Opt" }) do
-		local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 62, 1, -4); b.BackgroundColor3 = Color3.fromRGB(28, 28, 28); b.TextColor3 = Color3.fromRGB(220, 220, 220); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = name; b.Parent = tabBar
+	for _, name in ipairs({ "Main", "Move", "Aim", "God", "NPC", "Map", "ESP", "Skin", "Opt" }) do
+		local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 66, 1, -4); b.BackgroundColor3 = Color3.fromRGB(28, 28, 28); b.TextColor3 = Color3.fromRGB(220, 220, 220); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = name; b.Parent = tabBar
 		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
 		tabBtns[name] = b; pages[name] = makePage(name)
 		b.MouseButton1Click:Connect(function() selectTab(name) end)
@@ -1390,62 +1355,6 @@ local function buildMonoGUI()
 	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
-	-- Quick Skill Switcher (1-10 + CD Skip + Hotkey)
-	local skillBox = Instance.new("Frame"); skillBox.Size = UDim2.new(1, -6, 0, 138); skillBox.BackgroundColor3 = Color3.fromRGB(22, 22, 22); skillBox.Parent = pages.Main
-	Instance.new("UICorner", skillBox).CornerRadius = UDim.new(0, 5)
-	local skillHdr = Instance.new("TextLabel"); skillHdr.Size = UDim2.new(1, -218, 0, 28); skillHdr.Position = UDim2.fromOffset(10, 4); skillHdr.BackgroundTransparency = 1; skillHdr.TextColor3 = Color3.fromRGB(240, 240, 240); skillHdr.Font = Enum.Font.GothamBold; skillHdr.TextSize = 11; skillHdr.TextXAlignment = Enum.TextXAlignment.Left; skillHdr.TextTruncate = Enum.TextTruncate.AtEnd; skillHdr.Parent = skillBox
-	local skillSetKeyBtn = Instance.new("TextButton"); skillSetKeyBtn.Size = UDim2.fromOffset(64, 22); skillSetKeyBtn.Position = UDim2.new(1, -206, 0, 7); skillSetKeyBtn.BackgroundColor3 = Color3.fromRGB(42, 42, 42); skillSetKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255); skillSetKeyBtn.Font = Enum.Font.GothamBold; skillSetKeyBtn.TextSize = 10; skillSetKeyBtn.Text = "Set Key"; skillSetKeyBtn.Parent = skillBox
-	Instance.new("UICorner", skillSetKeyBtn).CornerRadius = UDim.new(0, 4)
-	local skillNextBtn = Instance.new("TextButton"); skillNextBtn.Size = UDim2.fromOffset(76, 22); skillNextBtn.Position = UDim2.new(1, -136, 0, 7); skillNextBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); skillNextBtn.TextColor3 = Color3.fromRGB(12, 12, 12); skillNextBtn.Font = Enum.Font.GothamBold; skillNextBtn.TextSize = 10; skillNextBtn.Text = "Next Slot"; skillNextBtn.Parent = skillBox
-	Instance.new("UICorner", skillNextBtn).CornerRadius = UDim.new(0, 4)
-	local skillToggleBtn = Instance.new("TextButton"); skillToggleBtn.Size = UDim2.fromOffset(48, 22); skillToggleBtn.Position = UDim2.new(1, -54, 0, 7); skillToggleBtn.Font = Enum.Font.GothamBold; skillToggleBtn.TextSize = 10; skillToggleBtn.Parent = skillBox
-	Instance.new("UICorner", skillToggleBtn).CornerRadius = UDim.new(0, 4)
-
-	local slotGrid = Instance.new("Frame"); slotGrid.Size = UDim2.new(1, -16, 0, 64); slotGrid.Position = UDim2.fromOffset(8, 36); slotGrid.BackgroundTransparency = 1; slotGrid.Parent = skillBox
-	local gridLayout = Instance.new("UIGridLayout"); gridLayout.CellSize = UDim2.new(0.2, -5, 0, 29); gridLayout.CellPadding = UDim2.fromOffset(5, 5); gridLayout.Parent = slotGrid
-
-	local slotBtns = {}
-	for i = 1, 10 do
-		local b = Instance.new("TextButton"); b.Font = Enum.Font.GothamBold; b.TextSize = 10; b.Text = "S" .. i; b.Parent = slotGrid
-		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-		slotBtns[i] = b
-		b.MouseButton1Click:Connect(function() SkillSlotsEnabled[i] = not SkillSlotsEnabled[i]; if skillUiRefreshFn then skillUiRefreshFn() end end)
-	end
-
-	local skillSubRow = Instance.new("Frame"); skillSubRow.Size = UDim2.new(1, -16, 0, 24); skillSubRow.Position = UDim2.fromOffset(8, 106); skillSubRow.BackgroundTransparency = 1; skillSubRow.Parent = skillBox
-	local cdMinusBtn = Instance.new("TextButton"); cdMinusBtn.Size = UDim2.fromOffset(54, 24); cdMinusBtn.Position = UDim2.new(0, 0, 0, 0); cdMinusBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40); cdMinusBtn.TextColor3 = Color3.fromRGB(255, 255, 255); cdMinusBtn.Font = Enum.Font.GothamBold; cdMinusBtn.TextSize = 10; cdMinusBtn.Text = "-0.5s"; cdMinusBtn.Parent = skillSubRow
-	Instance.new("UICorner", cdMinusBtn).CornerRadius = UDim.new(0, 4)
-	local cdLbl = Instance.new("TextLabel"); cdLbl.Size = UDim2.new(1, -180, 1, 0); cdLbl.Position = UDim2.fromOffset(60, 0); cdLbl.BackgroundTransparency = 1; cdLbl.TextColor3 = Color3.fromRGB(210, 210, 210); cdLbl.Font = Enum.Font.Gotham; cdLbl.TextSize = 10; cdLbl.TextXAlignment = Enum.TextXAlignment.Left; cdLbl.Parent = skillSubRow
-	local cdPlusBtn = Instance.new("TextButton"); cdPlusBtn.Size = UDim2.fromOffset(54, 24); cdPlusBtn.Position = UDim2.new(1, -118, 0, 0); cdPlusBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40); cdPlusBtn.TextColor3 = Color3.fromRGB(255, 255, 255); cdPlusBtn.Font = Enum.Font.GothamBold; cdPlusBtn.TextSize = 10; cdPlusBtn.Text = "+0.5s"; cdPlusBtn.Parent = skillSubRow
-	Instance.new("UICorner", cdPlusBtn).CornerRadius = UDim.new(0, 4)
-	local autoActBtn = Instance.new("TextButton"); autoActBtn.Size = UDim2.fromOffset(58, 24); autoActBtn.Position = UDim2.new(1, -58, 0, 0); autoActBtn.Font = Enum.Font.GothamBold; autoActBtn.TextSize = 9; autoActBtn.Parent = skillSubRow
-	Instance.new("UICorner", autoActBtn).CornerRadius = UDim.new(0, 4)
-
-	local function refreshSkillUI()
-		skillHdr.Text = string.format("Skill Switch (1-10) | Key: %s", waitingKeybind == "SKILL" and "..." or tostring(Config.SkillHotkeyCode))
-		skillToggleBtn.Text = Config.SkillCycleEnabled and "ON" or "OFF"
-		skillToggleBtn.BackgroundColor3 = Config.SkillCycleEnabled and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(42, 42, 42)
-		skillToggleBtn.TextColor3 = Config.SkillCycleEnabled and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
-		cdLbl.Text = string.format("CD Fallback: %.1fs | Cur: %d", Config.SkillCDFallbackSec, SkillCursor)
-		autoActBtn.Text = Config.SkillAutoEquip and "AutoUse:ON" or "EquipOnly"
-		autoActBtn.BackgroundColor3 = Config.SkillAutoEquip and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(40, 40, 40)
-		autoActBtn.TextColor3 = Config.SkillAutoEquip and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(220, 220, 220)
-		for i = 1, 10 do
-			local b = slotBtns[i]; local en = SkillSlotsEnabled[i]; local t = getToolForSlot(i); local onCd = t and isToolOnCooldown(t, i) or false
-			b.Text = onCd and (i .. " CD") or ("Slot " .. i)
-			b.BackgroundColor3 = en and (onCd and Color3.fromRGB(70, 70, 70) or Color3.fromRGB(235, 235, 235)) or Color3.fromRGB(32, 32, 32)
-			b.TextColor3 = (en and not onCd) and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(190, 190, 190)
-		end
-	end
-	skillUiRefreshFn = refreshSkillUI; table.insert(refreshers, refreshSkillUI); refreshSkillUI()
-
-	skillSetKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = "SKILL"; refreshSkillUI(); pushTpLog("Press key for Skill Switch...") end)
-	skillNextBtn.MouseButton1Click:Connect(function() switchToNextAvailableSkill("Btn") end)
-	skillToggleBtn.MouseButton1Click:Connect(function() Config.SkillCycleEnabled = not Config.SkillCycleEnabled; refreshSkillUI() end)
-	cdMinusBtn.MouseButton1Click:Connect(function() Config.SkillCDFallbackSec = math.max(0.5, Config.SkillCDFallbackSec - 0.5); refreshSkillUI() end)
-	cdPlusBtn.MouseButton1Click:Connect(function() Config.SkillCDFallbackSec = math.min(25, Config.SkillCDFallbackSec + 0.5); refreshSkillUI() end)
-	autoActBtn.MouseButton1Click:Connect(function() Config.SkillAutoEquip = not Config.SkillAutoEquip; refreshSkillUI() end)
-
 	-- Move
 	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v then restoreNoclip() end end)
 	addToggle(pages.Move, "Air Move (No Touch Ground)", "AirMove", function(v) if not v then cleanupAirMove() end end)
@@ -1464,14 +1373,20 @@ local function buildMonoGUI()
 	addNumberRow(pages.Aim, "FOV Radius", "AimFOV", 40, 500, 40)
 	addNumberRow(pages.Aim, "Smooth", "AimSmooth", 0.1, 0.9, 0.1)
 
-	-- God
-	addToggle(pages.God, "God Guard (Safe Monitor)", "GodGuard", function() syncGuardState(player.Character) end)
-	addToggle(pages.God, "Block Skills / Hitboxes", "BlockSkills", function() syncGuardState(player.Character) end)
-	addToggle(pages.God, "Strip Smoke / Fog Effects", "StripSmoke", function() syncGuardState(player.Character); task.spawn(stripWorldSmoke) end)
+	-- God (như cũ)
+	addToggle(pages.God, "God Mode", "GodMode", function() syncGodMode(player.Character) end)
+	addToggle(pages.God, "Block Skills / Hitboxes", "BlockSkills", function() syncGodMode(player.Character) end)
+	addToggle(pages.God, "Strip Smoke / Fog Effects", "StripSmoke", function() syncGodMode(player.Character); task.spawn(stripWorldSmoke) end)
 
-	-- NPC
+	-- NPC (Kill + Stun gỡ Humanoid + Show Range)
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
+	addToggle(pages.NPC, "Show Kill Range", "ShowKillRange", function() syncHitbox() end)
+	addToggle(pages.NPC, "Stun NPC (Remove Humanoid)", "StunNPC", function(v) if not v then restoreStunnedNPCs() end end)
+	addNumberRow(pages.NPC, "Stun Range", "StunRange", 10, 600, 20, function() syncHitbox() end)
+	addToggle(pages.NPC, "Show Stun Range", "ShowStunRange", function() syncHitbox() end)
+	local restoreStunBtn = Instance.new("TextButton"); restoreStunBtn.Size = UDim2.new(1, -6, 0, 34); restoreStunBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); restoreStunBtn.TextColor3 = Color3.fromRGB(12, 12, 12); restoreStunBtn.Font = Enum.Font.GothamBold; restoreStunBtn.TextSize = 11; restoreStunBtn.Text = "RESTORE STUNNED HUMANOIDS"; restoreStunBtn.Parent = pages.NPC
+	Instance.new("UICorner", restoreStunBtn).CornerRadius = UDim.new(0, 5); restoreStunBtn.MouseButton1Click:Connect(restoreStunnedNPCs)
 
 	-- Map
 	local tpModes = { "Instant", "Soft", "Hop" }
@@ -1496,14 +1411,14 @@ local function buildMonoGUI()
 
 	local function paintHotkeyBar()
 		local m = SAVED_MAPS[math.clamp(tonumber(Config.SelectedMapIdx) or 1, 1, #SAVED_MAPS)]
-		hotkeyInfo.Text = string.format("Sel: %s | Key: %s", m and m.name or "None", waitingKeybind == "TP" and "..." or tostring(Config.TPHotkeyCode))
+		hotkeyInfo.Text = string.format("Sel: %s | Key: %s", m and m.name or "None", waitingKeybind and "..." or tostring(Config.TPHotkeyCode))
 		keyToggleBtn.Text = Config.TPHotkeyEnabled and "ON" or "OFF"
 		keyToggleBtn.BackgroundColor3 = Config.TPHotkeyEnabled and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(42, 42, 42)
 		keyToggleBtn.TextColor3 = Config.TPHotkeyEnabled and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
 	end
 	paintHotkeyBar(); table.insert(refreshers, paintHotkeyBar)
 	keyToggleBtn.MouseButton1Click:Connect(function() Config.TPHotkeyEnabled = not Config.TPHotkeyEnabled; paintHotkeyBar(); pushTpLog("Hotkey " .. (Config.TPHotkeyEnabled and "ON" or "OFF")) end)
-	setKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = "TP"; paintHotkeyBar(); pushTpLog("Press any key for TP...") end)
+	setKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = true; paintHotkeyBar(); pushTpLog("Press any key for TP...") end)
 
 	addToggle(pages.Map, "Pulse Random Player Tool on TP", "PulseEquipTP")
 	addToggle(pages.Map, "No-Ground TP (Air Grace)", "NoGroundTP")
@@ -1549,31 +1464,6 @@ local function buildMonoGUI()
 	logListRef = Instance.new("ScrollingFrame"); logListRef.Size = UDim2.new(1, -10, 1, -34); logListRef.Position = UDim2.fromOffset(5, 30); logListRef.BackgroundTransparency = 1; logListRef.ScrollBarThickness = 3; logListRef.CanvasSize = UDim2.new(0, 0, 0, 0); logListRef.AutomaticCanvasSize = Enum.AutomaticSize.Y; logListRef.Parent = logBox
 	local logLayout = Instance.new("UIListLayout"); logLayout.SortOrder = Enum.SortOrder.LayoutOrder; logLayout.Parent = logListRef
 
-	-- Place
-	local placeInputRow = Instance.new("Frame"); placeInputRow.Size = UDim2.new(1, -6, 0, 36); placeInputRow.BackgroundColor3 = Color3.fromRGB(24, 24, 24); placeInputRow.LayoutOrder = -1; placeInputRow.Parent = pages.Place
-	Instance.new("UICorner", placeInputRow).CornerRadius = UDim.new(0, 5)
-	local placeBox = Instance.new("TextBox"); placeBox.Size = UDim2.new(1, -88, 1, -8); placeBox.Position = UDim2.fromOffset(6, 4); placeBox.BackgroundColor3 = Color3.fromRGB(14, 14, 14); placeBox.TextColor3 = Color3.fromRGB(255, 255, 255); placeBox.PlaceholderText = "Nhập PlaceId..."; placeBox.Text = ""; placeBox.Font = Enum.Font.Gotham; placeBox.TextSize = 11; placeBox.ClearTextOnFocus = false; placeBox.Parent = placeInputRow
-	Instance.new("UICorner", placeBox).CornerRadius = UDim.new(0, 4)
-	local manualTpBtn = Instance.new("TextButton"); manualTpBtn.Size = UDim2.fromOffset(74, 28); manualTpBtn.Position = UDim2.new(1, -80, 0.5, -14); manualTpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); manualTpBtn.TextColor3 = Color3.fromRGB(12, 12, 12); manualTpBtn.Font = Enum.Font.GothamBold; manualTpBtn.TextSize = 11; manualTpBtn.Text = "TP ID"; manualTpBtn.Parent = placeInputRow
-	Instance.new("UICorner", manualTpBtn).CornerRadius = UDim.new(0, 4)
-	local scanPlaceBtn = Instance.new("TextButton"); scanPlaceBtn.Size = UDim2.new(1, -6, 0, 34); scanPlaceBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); scanPlaceBtn.TextColor3 = Color3.fromRGB(12, 12, 12); scanPlaceBtn.Font = Enum.Font.GothamBold; scanPlaceBtn.TextSize = 12; scanPlaceBtn.Text = "LOAD PLACES"; scanPlaceBtn.LayoutOrder = 0; scanPlaceBtn.Parent = pages.Place
-	Instance.new("UICorner", scanPlaceBtn).CornerRadius = UDim.new(0, 5)
-	local placeStatus = Instance.new("TextLabel"); placeStatus.Size = UDim2.new(1, -6, 0, 22); placeStatus.BackgroundTransparency = 1; placeStatus.TextColor3 = Color3.fromRGB(190, 190, 190); placeStatus.Font = Enum.Font.Gotham; placeStatus.TextSize = 11; placeStatus.TextXAlignment = Enum.TextXAlignment.Left; placeStatus.Text = "Đang tải danh sách place..."; placeStatus.LayoutOrder = 1; placeStatus.Parent = pages.Place
-	manualTpBtn.MouseButton1Click:Connect(function() teleportToPlace(placeBox.Text, placeStatus) end)
-	local function refreshPlaces()
-		for _, child in ipairs(pages.Place:GetChildren()) do if child:IsA("Frame") and child.Name == "PlaceRow" then child:Destroy() end end
-		local places = fetchGamePlaces(); placeStatus.Text = "Số place: " .. tostring(#places)
-		for i, p in ipairs(places) do
-			local row = Instance.new("Frame"); row.Name = "PlaceRow"; row.Size = UDim2.new(1, -6, 0, 38); row.BackgroundColor3 = Color3.fromRGB(24, 24, 24); row.LayoutOrder = i + 1; row.Parent = pages.Place
-			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
-			local nameLbl = Instance.new("TextLabel"); nameLbl.Size = UDim2.new(1, -78, 1, 0); nameLbl.Position = UDim2.fromOffset(10, 0); nameLbl.BackgroundTransparency = 1; nameLbl.Text = string.format("%s (%d)", p.name, p.placeId); nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240); nameLbl.Font = Enum.Font.Gotham; nameLbl.TextSize = 11; nameLbl.TextTruncate = Enum.TextTruncate.AtEnd; nameLbl.TextXAlignment = Enum.TextXAlignment.Left; nameLbl.Parent = row
-			local tpBtn = Instance.new("TextButton"); tpBtn.Size = UDim2.fromOffset(62, 26); tpBtn.Position = UDim2.new(1, -68, 0.5, -13); tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12); tpBtn.Font = Enum.Font.GothamBold; tpBtn.TextSize = 11; tpBtn.Text = "TP"; tpBtn.Parent = row
-			Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
-			tpBtn.MouseButton1Click:Connect(function() teleportToPlace(p.placeId, placeStatus) end)
-		end
-	end
-	scanPlaceBtn.MouseButton1Click:Connect(refreshPlaces); task.defer(refreshPlaces)
-
 	-- ESP
 	addToggle(pages.ESP, "ESP Item Drop", "ItemESP", function() updateItemESP() end)
 	addToggle(pages.ESP, "Effect chữ qua lại", "TextPingPong", function() updateItemESP() end)
@@ -1600,24 +1490,20 @@ local function buildMonoGUI()
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized; body.Visible = not minimized; applyResponsiveSize(); minBtn.Text = minimized and "+" or "-"
 	end)
-	closeBtn.MouseButton1Click:Connect(function() restoreNoclip(); cleanupAirMove(); gui:Destroy() end)
+	closeBtn.MouseButton1Click:Connect(function() restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); gui:Destroy() end)
 	selectTab("Main")
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 	if waitingKeybind then
-		local mode = waitingKeybind; waitingKeybind = nil; local codeName = input.KeyCode.Name
-		if codeName ~= "Unknown" then
-			if mode == "TP" then Config.TPHotkeyCode = codeName; pushTpLog("TP Hotkey -> " .. codeName)
-			elseif mode == "SKILL" then Config.SkillHotkeyCode = codeName; pushTpLog("Skill Hotkey -> " .. codeName) end
-		end
-		if mapSelectRefreshFn then mapSelectRefreshFn() end; if skillUiRefreshFn then skillUiRefreshFn() end
+		waitingKeybind = false; local codeName = input.KeyCode.Name
+		if codeName ~= "Unknown" then Config.TPHotkeyCode = codeName; pushTpLog("TP Hotkey -> " .. codeName) end
+		if mapSelectRefreshFn then mapSelectRefreshFn() end
 		return
 	end
 	if gameProcessed or UserInputService:GetFocusedTextBox() then return end
-	if Config.TPHotkeyEnabled and not TpBusy and input.KeyCode.Name == tostring(Config.TPHotkeyCode) then teleportSelectedMap("Key"); return end
-	if Config.SkillCycleEnabled and input.KeyCode.Name == tostring(Config.SkillHotkeyCode) then switchToNextAvailableSkill("Key") end
+	if Config.TPHotkeyEnabled and not TpBusy and input.KeyCode.Name == tostring(Config.TPHotkeyCode) then teleportSelectedMap("Key") end
 end)
 
 local okGui, errGui = pcall(buildMonoGUI)
@@ -1626,7 +1512,7 @@ pushTpLog("Ready")
 
 if player.Character then
 	task.defer(function() pcall(applyFullSkin, player.Character) end)
-	task.defer(function() pcall(syncGuardState, player.Character) end)
+	task.defer(function() pcall(syncGodMode, player.Character) end)
 end
 
 Workspace.DescendantAdded:Connect(function(obj)
@@ -1648,8 +1534,7 @@ end)
 
 task.spawn(function()
 	while task.wait(0.5) do
-		stepRangePickup(); stepKillNPC(); applyMovementStats()
-		if skillUiRefreshFn then skillUiRefreshFn() end
+		stepRangePickup(); stepKillNPC(); stepStunNPC(); applyMovementStats()
 	end
 end)
 
