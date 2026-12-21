@@ -76,6 +76,8 @@ local DEFAULTS = {
 	TextPingPong = true,
 	TPMode = "Hop", -- Hop | Instant | Soft
 	TPHopStep = 850,
+	NoGroundTP = true,
+	TPFloatSec = 0.45,
 }
 
 local Config = {}
@@ -107,6 +109,9 @@ local TpBusy = false
 local TpLockUntil = 0
 local TpLockCFrame = nil
 local PlaceTpBusy = false
+local FloatUntil = 0
+local FloatAnchorY = nil
+local SavedPartCollide = {}
 
 local cachedShirtTpl, cachedPantsTpl
 local activeGen = 0
@@ -590,6 +595,39 @@ local function zeroPhysics(char, root)
 	end)
 end
 
+local function setCharNoCollide(char, enable)
+	if not char then return end
+	if enable then
+		table.clear(SavedPartCollide)
+		for _, p in ipairs(char:GetDescendants()) do
+			if p:IsA("BasePart") then
+				SavedPartCollide[p] = p.CanCollide
+				p.CanCollide = false
+			end
+		end
+	else
+		for p, oldVal in pairs(SavedPartCollide) do
+			if p and p.Parent then
+				p.CanCollide = oldVal
+			end
+		end
+		table.clear(SavedPartCollide)
+	end
+end
+
+local function armAirGrace(root, hum, duration)
+	if not Config.NoGroundTP or not root then return end
+	local sec = math.clamp(tonumber(duration) or Config.TPFloatSec or 0.45, 0.1, 2.5)
+	FloatUntil = os.clock() + sec
+	FloatAnchorY = root.Position.Y + 0.35
+	pcall(function()
+		if hum then
+			hum:ChangeState(Enum.HumanoidStateType.Freefall)
+		end
+		root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 0, root.AssemblyLinearVelocity.Z)
+	end)
+end
+
 local function teleportBypass(cf)
 	local char = LocalPlayer.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -604,8 +642,6 @@ local function teleportBypass(cf)
 		hum.Sit = false
 		task.wait(0.03)
 	end
-
-	-- Tạm nhả Seat nếu đang ngồi
 	if hum and hum.SeatPart then
 		pcall(function() hum.SeatPart:Sit(nil) end)
 	end
@@ -614,18 +650,19 @@ local function teleportBypass(cf)
 	local targetPos = cf.Position
 	local dist = (targetPos - startPos).Magnitude
 
-	-- Khóa tạm thời nhẹ để tránh xung đột cũ
 	TpLockCFrame = nil
 	TpLockUntil = 0
+	setCharNoCollide(char, true)
 
 	if mode == "Soft" then
-		-- Nhảy thẳng 1 lần rồi nhả velocity, không khóa CFrame
 		pcall(function()
 			char:PivotTo(cf)
 			root.CFrame = cf
 			zeroPhysics(char, root)
 		end)
-		task.wait(0.06)
+		armAirGrace(root, hum, Config.TPFloatSec)
+		setCharNoCollide(char, false)
+		task.wait(0.04)
 		TpBusy = false
 		return
 	end
@@ -641,16 +678,18 @@ local function teleportBypass(cf)
 		pcall(function()
 			if hum then
 				hum.PlatformStand = false
-				hum:ChangeState(Enum.HumanoidStateType.Running)
+				hum:ChangeState(Enum.HumanoidStateType.Freefall)
 			end
 		end)
+		setCharNoCollide(char, false)
+		armAirGrace(root, hum, Config.TPFloatSec)
 		TpLockCFrame = cf
-		TpLockUntil = os.clock() + 0.12
+		TpLockUntil = os.clock() + 0.10
 		TpBusy = false
 		return
 	end
 
-	-- Hop (Bypass): chia chặng ngắn giảm khả năng bị server rubberband
+	-- Hop: chia chặng + giữ trạng thái lơ lửng khi kết thúc để tránh bắt landing đột ngột
 	local stepSize = math.max(250, tonumber(Config.TPHopStep) or 850)
 	local steps = math.clamp(math.ceil(dist / stepSize), 1, 18)
 
@@ -688,12 +727,14 @@ local function teleportBypass(cf)
 		if hum then
 			hum.PlatformStand = false
 			if not prevSit then
-				hum:ChangeState(Enum.HumanoidStateType.Running)
+				hum:ChangeState(Enum.HumanoidStateType.Freefall)
 			end
 		end
 	end)
 
-	task.wait(0.08)
+	setCharNoCollide(char, false)
+	armAirGrace(root, hum, Config.TPFloatSec)
+	task.wait(0.05)
 	TpBusy = false
 end
 
@@ -975,6 +1016,8 @@ local function resetDefaults()
 	end
 	TpLockCFrame = nil
 	TpLockUntil = 0
+	FloatUntil = 0
+	FloatAnchorY = nil
 	setInstantPP(false)
 	syncHitbox()
 	updateItemESP()
@@ -1286,7 +1329,7 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
-	-- Map (Bypass TP + 6 tọa độ + gradient từng map)
+	-- Map
 	local tpModes = { "Hop", "Instant", "Soft" }
 	local tpModeBtn = Instance.new("TextButton")
 	tpModeBtn.Size = UDim2.new(1, -6, 0, 32)
@@ -1306,6 +1349,8 @@ local function buildMonoGUI()
 		paintTpMode()
 	end)
 
+	addToggle(pages.Map, "No-Ground TP (Air Grace)", "NoGroundTP")
+	addNumberRow(pages.Map, "Float Grace (x0.1s)", "TPFloatSec", 0.2, 1.5, 0.1)
 	addNumberRow(pages.Map, "Hop Step", "TPHopStep", 300, 2500, 250)
 
 	local mapStatus = Instance.new("TextLabel")
@@ -1571,6 +1616,24 @@ end)
 
 RunService.Heartbeat:Connect(function()
 	syncHitbox()
+
+	if Config.NoGroundTP and not TpBusy and FloatAnchorY and os.clock() < FloatUntil then
+		local root = getRoot()
+		if root then
+			local v = root.AssemblyLinearVelocity
+			if v.Y < 0 then
+				pcall(function()
+					root.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z)
+					if root.Position.Y < FloatAnchorY - 0.8 then
+						root.CFrame = CFrame.new(root.Position.X, FloatAnchorY, root.Position.Z) * root.CFrame.Rotation
+					end
+				end)
+			end
+		end
+	elseif os.clock() >= FloatUntil then
+		FloatAnchorY = nil
+	end
+
 	if not TpBusy and TpLockCFrame and os.clock() < TpLockUntil then
 		local root = getRoot()
 		if root and (root.Position - TpLockCFrame.Position).Magnitude > 14 then
