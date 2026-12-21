@@ -143,7 +143,7 @@ local lastGuardHp = nil
 local uiRefreshFn = nil
 local mapSelectRefreshFn = nil
 local skillUiRefreshFn = nil
-local waitingKeybind = nil -- nil | "TP" | "SKILL"
+local waitingKeybind = nil
 
 local espFolder = nil
 local espEntries = {}
@@ -572,7 +572,6 @@ local function getRoot()
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
--- Noclip helper
 local function restoreNoclip()
 	for part, oldVal in pairs(NoclipSavedCollide) do
 		if part and part.Parent then pcall(function() part.CanCollide = oldVal end) end
@@ -596,7 +595,6 @@ local function stepNoclip()
 	end
 end
 
--- Quick Skill Switcher (Slot 1-10 + Cooldown check)
 local function getOrderedTools()
 	local tools = {}
 	local char = LocalPlayer.Character
@@ -672,13 +670,10 @@ local function switchToNextAvailableSkill(sourceTag)
 		checked = checked + 1
 		if SkillSlotsEnabled[SkillCursor] then
 			local t = getToolForSlot(SkillCursor)
-			if t then
-				local onCd = isToolOnCooldown(t, SkillCursor)
-				if not onCd then
-					chosenSlot = SkillCursor
-					chosenTool = t
-					break
-				end
+			if t and not isToolOnCooldown(t, SkillCursor) then
+				chosenSlot = SkillCursor
+				chosenTool = t
+				break
 			end
 		end
 	end
@@ -690,9 +685,7 @@ local function switchToNextAvailableSkill(sourceTag)
 
 	pcall(function()
 		if chosenTool.Parent ~= char then hum:EquipTool(chosenTool) end
-		if Config.SkillAutoEquip then
-			chosenTool:Activate()
-		end
+		if Config.SkillAutoEquip then chosenTool:Activate() end
 	end)
 	SkillLastUsed[chosenSlot] = os.clock()
 	SkillLastUsed[chosenTool.Name] = os.clock()
@@ -1355,30 +1348,41 @@ local function buildMonoGUI()
 	local old = pg:FindFirstChild("TruechanceGui")
 	if old then old:Destroy() end
 
-	local gui = Instance.new("ScreenGui"); gui.Name = "TruechanceGui"; gui.ResetOnSpawn = false; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; gui.Parent = pg
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "TruechanceGui"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 9999
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = pg
 
+	local minimized = false
 	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(660, 410)
-	main.Position = UDim2.new(0.5, -330, 0.5, -205)
 	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 	main.BorderSizePixel = 0
 	main.Active = true
+	main.ClipsDescendants = true
 	main.Parent = gui
 	Instance.new("UIStroke", main).Color = Color3.fromRGB(220, 220, 220)
-	Instance.new("UICner", main).CornerRadius = UDim.new(0, 8)
+	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
 
-	local uiScale = Instance.new("UIScale")
-	uiScale.Parent = main
-	local function updateScale()
+	local function applyResponsiveSize()
 		local cam = Workspace.CurrentCamera
 		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local sx = (vp.X - 20) / 660
-		local sy = (vp.Y - 24) / 410
-		uiScale.Scale = math.clamp(math.min(sx, sy), 0.58, 1.15)
+		if minimized then
+			local mw = math.clamp(vp.X - 24, 220, 300)
+			main.Size = UDim2.fromOffset(mw, 40)
+			main.Position = UDim2.fromOffset(math.floor((vp.X - mw) * 0.5), 14)
+			return
+		end
+		local w = math.clamp(vp.X - 24, 340, 720)
+		local h = math.clamp(vp.Y - 36, 260, 440)
+		main.Size = UDim2.fromOffset(w, h)
+		main.Position = UDim2.fromOffset(math.floor((vp.X - w) * 0.5), math.floor((vp.Y - h) * 0.5))
 	end
-	updateScale()
+	applyResponsiveSize()
 	local camRef = Workspace.CurrentCamera
-	if camRef then camRef:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale) end
+	if camRef then camRef:GetPropertyChangedSignal("ViewportSize"):Connect(applyResponsiveSize) end
 
 	local top = Instance.new("Frame"); top.Size = UDim2.new(1, 0, 0, 40); top.BackgroundColor3 = Color3.fromRGB(18, 18, 18); top.BorderSizePixel = 0; top.Parent = main
 	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 8)
@@ -1407,12 +1411,14 @@ local function buildMonoGUI()
 
 	local dragging, dragStart, startPos = false, nil, nil
 	top.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = true; dragStart = input.Position; startPos = main.Position end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = input.Position; startPos = main.Position
+		end
 	end)
 	UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local d = input.Position - dragStart
-			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X / uiScale.Scale, startPos.Y.Scale, startPos.Y.Offset + d.Y / uiScale.Scale)
+			main.Position = UDim2.fromOffset(startPos.X.Offset + d.X, startPos.Y.Offset + d.Y)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
@@ -1440,7 +1446,7 @@ local function buildMonoGUI()
 	end
 
 	for _, name in ipairs({ "Main", "Move", "Aim", "God", "NPC", "Map", "Place", "ESP", "Skin", "Opt" }) do
-		local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 60, 1, -4); b.BackgroundColor3 = Color3.fromRGB(22, 22, 22); b.TextColor3 = Color3.fromRGB(220, 220, 220); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = name; b.Parent = tabBar
+		local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 62, 1, -4); b.BackgroundColor3 = Color3.fromRGB(22, 22, 22); b.TextColor3 = Color3.fromRGB(220, 220, 220); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = name; b.Parent = tabBar
 		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
 		tabBtns[name] = b; pages[name] = makePage(name)
 		b.MouseButton1Click:Connect(function() selectTab(name) end)
@@ -1506,18 +1512,18 @@ local function buildMonoGUI()
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
 	-- Quick Skill Switcher (1-10 + CD Skip + Hotkey)
-	local skillBox = Instance.new("Frame"); skillBox.Size = UDim2.new(1, -6, 0, 134); skillBox.BackgroundColor3 = Color3.fromRGB(18, 18, 18); skillBox.Parent = pages.Main
+	local skillBox = Instance.new("Frame"); skillBox.Size = UDim2.new(1, -6, 0, 138); skillBox.BackgroundColor3 = Color3.fromRGB(18, 18, 18); skillBox.Parent = pages.Main
 	Instance.new("UICorner", skillBox).CornerRadius = UDim.new(0, 5)
-	local skillHdr = Instance.new("TextLabel"); skillHdr.Size = UDim2.new(1, -220, 0, 28); skillHdr.Position = UDim2.fromOffset(10, 4); skillHdr.BackgroundTransparency = 1; skillHdr.TextColor3 = Color3.fromRGB(240, 240, 240); skillHdr.Font = Enum.Font.GothamBold; skillHdr.TextSize = 11; skillHdr.TextXAlignment = Enum.TextXAlignment.Left; skillHdr.TextTruncate = Enum.TextTruncate.AtEnd; skillHdr.Parent = skillBox
-	local skillSetKeyBtn = Instance.new("TextButton"); skillSetKeyBtn.Size = UDim2.fromOffset(66, 22); skillSetKeyBtn.Position = UDim2.new(1, -208, 0, 7); skillSetKeyBtn.BackgroundColor3 = Color3.fromRGB(36, 36, 36); skillSetKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255); skillSetKeyBtn.Font = Enum.Font.GothamBold; skillSetKeyBtn.TextSize = 10; skillSetKeyBtn.Text = "Set Key"; skillSetKeyBtn.Parent = skillBox
+	local skillHdr = Instance.new("TextLabel"); skillHdr.Size = UDim2.new(1, -218, 0, 28); skillHdr.Position = UDim2.fromOffset(10, 4); skillHdr.BackgroundTransparency = 1; skillHdr.TextColor3 = Color3.fromRGB(240, 240, 240); skillHdr.Font = Enum.Font.GothamBold; skillHdr.TextSize = 11; skillHdr.TextXAlignment = Enum.TextXAlignment.Left; skillHdr.TextTruncate = Enum.TextTruncate.AtEnd; skillHdr.Parent = skillBox
+	local skillSetKeyBtn = Instance.new("TextButton"); skillSetKeyBtn.Size = UDim2.fromOffset(64, 22); skillSetKeyBtn.Position = UDim2.new(1, -206, 0, 7); skillSetKeyBtn.BackgroundColor3 = Color3.fromRGB(36, 36, 36); skillSetKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255); skillSetKeyBtn.Font = Enum.Font.GothamBold; skillSetKeyBtn.TextSize = 10; skillSetKeyBtn.Text = "Set Key"; skillSetKeyBtn.Parent = skillBox
 	Instance.new("UICorner", skillSetKeyBtn).CornerRadius = UDim.new(0, 4)
-	local skillNextBtn = Instance.new("TextButton"); skillNextBtn.Size = UDim2.fromOffset(78, 22); skillNextBtn.Position = UDim2.new(1, -136, 0, 7); skillNextBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); skillNextBtn.TextColor3 = Color3.fromRGB(12, 12, 12); skillNextBtn.Font = Enum.Font.GothamBold; skillNextBtn.TextSize = 10; skillNextBtn.Text = "Next Slot"; skillNextBtn.Parent = skillBox
+	local skillNextBtn = Instance.new("TextButton"); skillNextBtn.Size = UDim2.fromOffset(76, 22); skillNextBtn.Position = UDim2.new(1, -136, 0, 7); skillNextBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); skillNextBtn.TextColor3 = Color3.fromRGB(12, 12, 12); skillNextBtn.Font = Enum.Font.GothamBold; skillNextBtn.TextSize = 10; skillNextBtn.Text = "Next Slot"; skillNextBtn.Parent = skillBox
 	Instance.new("UICorner", skillNextBtn).CornerRadius = UDim.new(0, 4)
 	local skillToggleBtn = Instance.new("TextButton"); skillToggleBtn.Size = UDim2.fromOffset(48, 22); skillToggleBtn.Position = UDim2.new(1, -54, 0, 7); skillToggleBtn.Font = Enum.Font.GothamBold; skillToggleBtn.TextSize = 10; skillToggleBtn.Parent = skillBox
 	Instance.new("UICorner", skillToggleBtn).CornerRadius = UDim.new(0, 4)
 
-	local slotGrid = Instance.new("Frame"); slotGrid.Size = UDim2.new(1, -16, 0, 62); slotGrid.Position = UDim2.fromOffset(8, 36); slotGrid.BackgroundTransparency = 1; slotGrid.Parent = skillBox
-	local gridLayout = Instance.new("UIGridLayout"); gridLayout.CellSize = UDim2.new(0.2, -5, 0, 28); gridLayout.CellPadding = UDim2.fromOffset(5, 5); gridLayout.Parent = slotGrid
+	local slotGrid = Instance.new("Frame"); slotGrid.Size = UDim2.new(1, -16, 0, 64); slotGrid.Position = UDim2.fromOffset(8, 36); slotGrid.BackgroundTransparency = 1; slotGrid.Parent = skillBox
+	local gridLayout = Instance.new("UIGridLayout"); gridLayout.CellSize = UDim2.new(0.2, -5, 0, 29); gridLayout.CellPadding = UDim2.fromOffset(5, 5); gridLayout.Parent = slotGrid
 
 	local slotBtns = {}
 	for i = 1, 10 do
@@ -1530,7 +1536,7 @@ local function buildMonoGUI()
 		end)
 	end
 
-	local skillSubRow = Instance.new("Frame"); skillSubRow.Size = UDim2.new(1, -16, 0, 24); skillSubRow.Position = UDim2.fromOffset(8, 104); skillSubRow.BackgroundTransparency = 1; skillSubRow.Parent = skillBox
+	local skillSubRow = Instance.new("Frame"); skillSubRow.Size = UDim2.new(1, -16, 0, 24); skillSubRow.Position = UDim2.fromOffset(8, 106); skillSubRow.BackgroundTransparency = 1; skillSubRow.Parent = skillBox
 	local cdMinusBtn = Instance.new("TextButton"); cdMinusBtn.Size = UDim2.fromOffset(54, 24); cdMinusBtn.Position = UDim2.new(0, 0, 0, 0); cdMinusBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 34); cdMinusBtn.TextColor3 = Color3.fromRGB(255, 255, 255); cdMinusBtn.Font = Enum.Font.GothamBold; cdMinusBtn.TextSize = 10; cdMinusBtn.Text = "-0.5s"; cdMinusBtn.Parent = skillSubRow
 	Instance.new("UICorner", cdMinusBtn).CornerRadius = UDim.new(0, 4)
 	local cdLbl = Instance.new("TextLabel"); cdLbl.Size = UDim2.new(1, -180, 1, 0); cdLbl.Position = UDim2.fromOffset(60, 0); cdLbl.BackgroundTransparency = 1; cdLbl.TextColor3 = Color3.fromRGB(210, 210, 210); cdLbl.Font = Enum.Font.Gotham; cdLbl.TextSize = 10; cdLbl.TextXAlignment = Enum.TextXAlignment.Left; cdLbl.Parent = skillSubRow
@@ -1721,10 +1727,10 @@ local function buildMonoGUI()
 
 	uiRefreshFn = function() for _, fn in ipairs(refreshers) do fn() end end
 
-	local minimized = false
 	minBtn.MouseButton1Click:Connect(function()
-		minimized = not minimized; body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(260, 40) or UDim2.fromOffset(660, 410)
+		minimized = not minimized
+		body.Visible = not minimized
+		applyResponsiveSize()
 		minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function() restoreNoclip(); cleanupAirMove(); gui:Destroy() end)
