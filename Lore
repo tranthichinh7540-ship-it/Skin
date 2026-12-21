@@ -75,7 +75,7 @@ local DEFAULTS = {
 	ESPMaxDist = 600,
 	TextPingPong = true,
 	TPMode = "Hop", -- Hop | Instant | Soft
-	TPHopStep = 850,
+	TPHopStep = 1400,
 	NoGroundTP = true,
 	TPFloatSec = 0.45,
 	GodMode = false,
@@ -110,8 +110,7 @@ local SavedPP = {}
 local RangePart = nil
 local Busy = false
 local TpBusy = false
-local TpLockUntil = 0
-local TpLockCFrame = nil
+local TpCooldownUntil = 0
 local PlaceTpBusy = false
 local FloatUntil = 0
 local FloatAnchorY = nil
@@ -784,11 +783,12 @@ local function teleportBypass(cf)
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not cf then return end
-	if TpBusy then return end
+	if TpBusy or os.clock() < TpCooldownUntil then return end
+
 	TpBusy = true
+	TpCooldownUntil = os.clock() + 0.35
 
 	local mode = Config.TPMode or "Hop"
-	local prevSit = hum and hum.Sit
 	if hum and hum.Sit then
 		hum.Sit = false
 		task.wait(0.03)
@@ -801,28 +801,17 @@ local function teleportBypass(cf)
 	local targetPos = cf.Position
 	local dist = (targetPos - startPos).Magnitude
 
-	TpLockCFrame = nil
-	TpLockUntil = 0
 	setCharNoCollide(char, true)
 
 	if mode == "Soft" then
 		pcall(function()
 			char:PivotTo(cf)
-			root.CFrame = cf
 			zeroPhysics(char, root)
 		end)
-		armAirGrace(root, hum, Config.TPFloatSec)
-		setCharNoCollide(char, false)
-		task.wait(0.04)
-		TpBusy = false
-		return
-	end
-
-	if mode == "Instant" then
+	elseif mode == "Instant" then
 		pcall(function()
 			if hum then hum.PlatformStand = true end
 			char:PivotTo(cf)
-			root.CFrame = cf
 			zeroPhysics(char, root)
 		end)
 		RunService.Heartbeat:Wait()
@@ -832,59 +821,32 @@ local function teleportBypass(cf)
 				hum:ChangeState(Enum.HumanoidStateType.Freefall)
 			end
 		end)
-		setCharNoCollide(char, false)
-		armAirGrace(root, hum, Config.TPFloatSec)
-		TpLockCFrame = cf
-		TpLockUntil = os.clock() + 0.10
-		TpBusy = false
-		return
-	end
-
-	local stepSize = math.max(250, tonumber(Config.TPHopStep) or 850)
-	local steps = math.clamp(math.ceil(dist / stepSize), 1, 18)
-
-	pcall(function()
-		if hum then hum.PlatformStand = true end
-	end)
-
-	for i = 1, steps do
-		char = LocalPlayer.Character
-		root = char and char:FindFirstChild("HumanoidRootPart")
-		hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not char or not root then break end
-
-		local alpha = i / steps
-		local pos = startPos:Lerp(targetPos, alpha)
-		local stepCF = (i == steps) and cf or CFrame.lookAt(pos, targetPos)
-
-		pcall(function()
-			char:PivotTo(stepCF)
-			root.CFrame = stepCF
-			zeroPhysics(char, root)
-		end)
-		RunService.Heartbeat:Wait()
-	end
-
-	pcall(function()
-		char = LocalPlayer.Character
-		root = char and char:FindFirstChild("HumanoidRootPart")
-		hum = char and char:FindFirstChildOfClass("Humanoid")
-		if char and root then
-			char:PivotTo(cf)
-			root.CFrame = cf
-			zeroPhysics(char, root)
-		end
-		if hum then
-			hum.PlatformStand = false
-			if not prevSit then
-				hum:ChangeState(Enum.HumanoidStateType.Freefall)
+	else
+		local stepSize = math.max(900, tonumber(Config.TPHopStep) or 1400)
+		local steps = math.clamp(math.ceil(dist / stepSize), 1, 4)
+		for i = 1, steps do
+			char = LocalPlayer.Character
+			root = char and char:FindFirstChild("HumanoidRootPart")
+			if not char or not root then break end
+			local alpha = i / steps
+			local stepCF = (i == steps) and cf or CFrame.new(startPos:Lerp(targetPos, alpha)) * cf.Rotation
+			pcall(function()
+				char:PivotTo(stepCF)
+				zeroPhysics(char, root)
+			end)
+			if i < steps then
+				task.wait(0.05)
 			end
 		end
-	end)
+	end
 
 	setCharNoCollide(char, false)
-	armAirGrace(root, hum, Config.TPFloatSec)
-	task.wait(0.05)
+	char = LocalPlayer.Character
+	root = char and char:FindFirstChild("HumanoidRootPart")
+	hum = char and char:FindFirstChildOfClass("Humanoid")
+	if root then
+		armAirGrace(root, hum, Config.TPFloatSec)
+	end
 	TpBusy = false
 end
 
@@ -902,9 +864,9 @@ local function runPresentCycle()
 		if not Config.AutoPresent then break end
 		if item.obj and item.obj.Parent and item.prompt and item.prompt.Parent then
 			teleportBypass(CFrame.new(item.pos + Vector3.new(0, 3, 0)))
-			task.wait(0.35)
+			task.wait(0.55)
 			firePrompt(item.prompt)
-			task.wait(0.35)
+			task.wait(0.45)
 		end
 	end
 	teleportBypass(origin)
@@ -1164,8 +1126,7 @@ local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do
 		Config[k] = v
 	end
-	TpLockCFrame = nil
-	TpLockUntil = 0
+	TpCooldownUntil = 0
 	FloatUntil = 0
 	FloatAnchorY = nil
 	setInstantPP(false)
@@ -1514,7 +1475,7 @@ local function buildMonoGUI()
 
 	addToggle(pages.Map, "No-Ground TP (Air Grace)", "NoGroundTP")
 	addNumberRow(pages.Map, "Float Grace (x0.1s)", "TPFloatSec", 0.2, 1.5, 0.1)
-	addNumberRow(pages.Map, "Hop Step", "TPHopStep", 300, 2500, 250)
+	addNumberRow(pages.Map, "Hop Step", "TPHopStep", 900, 2500, 250)
 
 	local mapStatus = Instance.new("TextLabel")
 	mapStatus.Size = UDim2.new(1, -6, 0, 22)
@@ -1740,7 +1701,7 @@ Workspace.DescendantAdded:Connect(function(obj)
 end)
 
 task.spawn(function()
-	while task.wait(2.0) do
+	while task.wait(2.5) do
 		if Config.AutoPresent and not Busy then runPresentCycle() end
 	end
 end)
@@ -1805,17 +1766,5 @@ RunService.Heartbeat:Connect(function()
 		end
 	elseif os.clock() >= FloatUntil then
 		FloatAnchorY = nil
-	end
-
-	if not TpBusy and TpLockCFrame and os.clock() < TpLockUntil then
-		local root = getRoot()
-		if root and (root.Position - TpLockCFrame.Position).Magnitude > 14 then
-			pcall(function()
-				root.AssemblyLinearVelocity = Vector3.zero
-				root.CFrame = TpLockCFrame
-			end)
-		end
-	else
-		TpLockCFrame = nil
 	end
 end)
