@@ -22,6 +22,39 @@ local GRADIENT_PRESETS = {
 	{ name = "Crimson", c0 = Color3.fromRGB(255, 185, 185), c1 = Color3.fromRGB(235, 70, 70) },
 }
 
+local SAVED_MAPS = {
+	{
+		name = "LoadingZone",
+		cframe = CFrame.new(3061.01, 268.70, 11554.36),
+		colors = { Color3.fromRGB(20, 20, 20), Color3.fromRGB(255, 255, 255) },
+	},
+	{
+		name = "AntiVoid",
+		cframe = CFrame.new(-3911.32, 105.12, -115.87),
+		colors = { Color3.fromRGB(255, 255, 255), Color3.fromRGB(235, 65, 65), Color3.fromRGB(70, 165, 255) },
+	},
+	{
+		name = "DoodleSphere",
+		cframe = CFrame.new(-5533.33, 105.12, -98.24),
+		colors = { Color3.fromRGB(255, 220, 70), Color3.fromRGB(255, 255, 255) },
+	},
+	{
+		name = "Terrain",
+		cframe = CFrame.new(-5425.84, 318.84, 3137.79),
+		colors = { Color3.fromRGB(175, 75, 255), Color3.fromRGB(240, 65, 95) },
+	},
+	{
+		name = "GasterRoom",
+		cframe = CFrame.new(-1086.04, 570.47, 1124.60),
+		colors = { Color3.fromRGB(25, 25, 25), Color3.fromRGB(145, 145, 145) },
+	},
+	{
+		name = "Mainframe",
+		cframe = CFrame.new(-3857.25, 61.59, 3005.28),
+		colors = { Color3.fromRGB(245, 250, 255), Color3.fromRGB(70, 185, 255) },
+	},
+}
+
 local DEFAULTS = {
 	InstantPP = false,
 	AutoPresent = false,
@@ -85,6 +118,21 @@ local lastEspScan = 0
 
 local titleLabelRef = nil
 local titleGradRef = nil
+
+local function buildColorSequence(colors)
+	if not colors or #colors == 0 then
+		return ColorSequence.new(Color3.fromRGB(255, 255, 255))
+	end
+	if #colors == 1 then
+		return ColorSequence.new(colors[1])
+	end
+	local keys = {}
+	for i, c in ipairs(colors) do
+		local t = (i - 1) / (#colors - 1)
+		table.insert(keys, ColorSequenceKeypoint.new(t, c))
+	end
+	return ColorSequence.new(keys)
+end
 
 local function clearConns()
 	for i = #charConns, 1, -1 do
@@ -840,11 +888,11 @@ end
 local function buildMonoGUI()
 	local pg = player:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
-	local old = pg:FindFirstChild("DeltaMonoNativeGui")
+	local old = pg:FindFirstChild("TruechanceGui")
 	if old then old:Destroy() end
 
 	local gui = Instance.new("ScreenGui")
-	gui.Name = "DeltaMonoNativeGui"
+	gui.Name = "TruechanceGui"
 	gui.ResetOnSpawn = false
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = pg
@@ -876,7 +924,7 @@ local function buildMonoGUI()
 	local title = Instance.new("TextLabel")
 	title.Size = UDim2.new(1, 0, 1, 0)
 	title.BackgroundTransparency = 1
-	title.Text = "DELTA // MONO"
+	title.Text = "Truechance"
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 13
@@ -1132,16 +1180,62 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
-	-- Map -> COMING SOON
-	local comingSoon = Instance.new("TextLabel")
-	comingSoon.Size = UDim2.new(1, -6, 0, 80)
-	comingSoon.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-	comingSoon.TextColor3 = Color3.fromRGB(240, 240, 240)
-	comingSoon.Font = Enum.Font.GothamBold
-	comingSoon.TextSize = 16
-	comingSoon.Text = "COMING SOON"
-	comingSoon.Parent = pages.Map
-	Instance.new("UICorner", comingSoon).CornerRadius = UDim.new(0, 6)
+	-- Map (6 tọa độ + gradient từng map)
+	local mapStatus = Instance.new("TextLabel")
+	mapStatus.Size = UDim2.new(1, -6, 0, 22)
+	mapStatus.BackgroundTransparency = 1
+	mapStatus.TextColor3 = Color3.fromRGB(190, 190, 190)
+	mapStatus.Font = Enum.Font.Gotham
+	mapStatus.TextSize = 11
+	mapStatus.TextXAlignment = Enum.TextXAlignment.Left
+	mapStatus.Text = "Số map: " .. tostring(#SAVED_MAPS)
+	mapStatus.Parent = pages.Map
+
+	for _, m in ipairs(SAVED_MAPS) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 36)
+		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+		row.Parent = pages.Map
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+		local rowStroke = Instance.new("UIStroke")
+		rowStroke.Thickness = 1.2
+		rowStroke.Parent = row
+		local strokeGrad = Instance.new("UIGradient")
+		strokeGrad.Color = buildColorSequence(m.colors)
+		strokeGrad.Parent = rowStroke
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Size = UDim2.new(1, -78, 1, 0)
+		nameLbl.Position = UDim2.fromOffset(10, 0)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Text = m.name
+		nameLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nameLbl.Font = Enum.Font.GothamBold
+		nameLbl.TextSize = 12
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.Parent = row
+
+		local lblGrad = Instance.new("UIGradient")
+		lblGrad.Color = buildColorSequence(m.colors)
+		lblGrad.Parent = nameLbl
+
+		local tpBtn = Instance.new("TextButton")
+		tpBtn.Size = UDim2.fromOffset(60, 24)
+		tpBtn.Position = UDim2.new(1, -66, 0.5, -12)
+		tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+		tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+		tpBtn.Font = Enum.Font.GothamBold
+		tpBtn.TextSize = 11
+		tpBtn.Text = "TP"
+		tpBtn.Parent = row
+		Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
+
+		tpBtn.MouseButton1Click:Connect(function()
+			mapStatus.Text = "TP -> " .. m.name
+			teleportBypass(m.cframe * CFrame.new(0, 3, 0))
+		end)
+	end
 
 	-- Place (TP game / dịch chuyển sang place khác + nhập PlaceId thủ công)
 	local placeInputRow = Instance.new("Frame")
