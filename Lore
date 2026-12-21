@@ -111,7 +111,8 @@ local SavedPP = {}
 local RangePart = nil
 local KillRangePart = nil
 local StunRangePart = nil
-local StunnedHumCache = {} -- [Model] = { hum = Humanoid, parent = Instance, ws = number, jp = number }
+local StunnedNPCCache = {} -- [Model] = { hum, ws, jp, platformStand, anchoredParts = { [BasePart] = bool } }
+local KillCooldownCache = {} -- [Model] = nextTime
 
 local Busy = false
 local MorphBusy = false
@@ -522,7 +523,6 @@ local function stripWorldSmoke()
 	end
 end
 
--- God Mode (như cũ: guard HP + clamp MaxHealth + BlockSkills + StripSmoke)
 local function syncGodMode(char)
 	clearConnList(godConns)
 	lastGodHp = nil
@@ -632,6 +632,22 @@ local function stepAirMove()
 	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Flying) end)
 end
 
+local function isNPCModel(m, myChar)
+	if not m or not m:IsA("Model") or m == myChar then return false end
+	if m.Name == "VirtualSkin_" .. player.Name then return false end
+	if Players:GetPlayerFromCharacter(m) then return false end
+	return true
+end
+
+local function getNPCAnchorPart(m)
+	return m:FindFirstChild("HumanoidRootPart")
+		or m.PrimaryPart
+		or m:FindFirstChild("Head")
+		or m:FindFirstChild("Torso")
+		or m:FindFirstChild("UpperTorso")
+		or m:FindFirstChildWhichIsA("BasePart", true)
+end
+
 local function getAimTarget()
 	if not Config.AimAssist then return nil end
 	local cam = Workspace.CurrentCamera
@@ -659,10 +675,12 @@ local function getAimTarget()
 	end
 	if Config.AimTargetNPC then
 		for _, m in ipairs(Workspace:GetDescendants()) do
-			if m:IsA("Model") and m ~= myChar and not Players:GetPlayerFromCharacter(m) then
+			if isNPCModel(m, myChar) then
 				local hum = m:FindFirstChildOfClass("Humanoid")
-				local t = m:FindFirstChild("Head") or m:FindFirstChild("HumanoidRootPart")
-				if hum and hum.Health > 0 and t then score(t, (t.Position - myRoot.Position).Magnitude) end
+				local t = m:FindFirstChild("Head") or getNPCAnchorPart(m)
+				if t and (not hum or hum.Health > 0) then
+					score(t, (t.Position - myRoot.Position).Magnitude)
+				end
 			end
 		end
 	end
@@ -806,45 +824,160 @@ local function syncHitbox()
 	end
 end
 
--- Stun NPC: làm mất Humanoid của NPC trong StunRange (có backup để restore)
+-- Stun NPC: freeze an toàn (không gỡ Parent = nil để tránh lỗi/respawn NPC đặc biệt)
 local function restoreStunnedNPCs()
-	for model, info in pairs(StunnedHumCache) do
-		if info and info.hum and model and model.Parent then
+	for model, info in pairs(StunnedNPCCache) do
+		if model and model.Parent then
 			pcall(function()
-				info.hum.Parent = info.parent or model
-				info.hum.WalkSpeed = info.ws or 16
-				info.hum.JumpPower = info.jp or 50
+				if info.hum and info.hum.Parent then
+					info.hum.PlatformStand = info.platformStand or false
+					info.hum.WalkSpeed = info.ws or 16
+					info.hum.JumpPower = info.jp or 50
+				end
+				if info.anchoredParts then
+					for part, wasAnchored in pairs(info.anchoredParts) do
+						if part and part.Parent then
+							part.Anchored = wasAnchored
+						end
+					end
+				end
 			end)
 		end
-		StunnedHumCache[model] = nil
+		StunnedNPCCache[model] = nil
 	end
 end
 
 local function stepStunNPC()
 	if not Config.StunNPC then
-		if next(StunnedHumCache) ~= nil then restoreStunnedNPCs() end
+		if next(StunnedNPCCache) ~= nil then restoreStunnedNPCs() end
 		return
 	end
 	local root = getRoot()
 	if not root then return end
 	local myChar = LocalPlayer.Character
+	local now = os.clock()
+
+	for model, info in pairs(StunnedNPCCache) do
+		if not model or not model.Parent then
+			StunnedNPCCache[model] = nil
+		else
+			local anchor = getNPCAnchorPart(model)
+			if not anchor or (anchor.Position - root.Position).Magnitude > Config.StunRange * 1.25 then
+				-- Giữ nguyên nếu vẫn đang bật, chỉ dọn khi model mất
+			end
+		end
+	end
+
 	for _, m in ipairs(Workspace:GetDescendants()) do
-		if m:IsA("Model") and m ~= myChar and not Players:GetPlayerFromCharacter(m) then
-			local hrp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
+		if isNPCModel(m, myChar) then
+			local anchor = getNPCAnchorPart(m)
 			local hum = m:FindFirstChildOfClass("Humanoid")
-			if hrp and hum and (hrp.Position - root.Position).Magnitude <= Config.StunRange then
-				if not StunnedHumCache[m] then
-					StunnedHumCache[m] = {
+			if anchor and (anchor.Position - root.Position).Magnitude <= Config.StunRange then
+				if not StunnedNPCCache[m] then
+					local anchoredParts = {}
+					for _, d in ipairs(m:GetDescendants()) do
+						if d:IsA("BasePart") then
+							anchoredParts[d] = d.Anchored
+						end
+					end
+					StunnedNPCCache[m] = {
 						hum = hum,
-						parent = m,
-						ws = hum.WalkSpeed,
-						jp = hum.JumpPower,
+						ws = hum and hum.WalkSpeed or 16,
+						jp = hum and hum.JumpPower or 50,
+						platformStand = hum and hum.PlatformStand or false,
+						anchoredParts = anchoredParts,
+						lastTouch = 0,
 					}
-					pcall(function()
+				end
+				local entry = StunnedNPCCache[m]
+				pcall(function()
+					if hum and hum.Parent then
 						hum.WalkSpeed = 0
 						hum.JumpPower = 0
-						hum.Parent = nil
+						hum.PlatformStand = true
+					end
+					if anchor then
+						anchor.AssemblyLinearVelocity = Vector3.zero
+						anchor.AssemblyAngularVelocity = Vector3.zero
+						anchor.Anchored = true
+					end
+				end)
+				if firetouchinterest and (now - (entry.lastTouch or 0)) > 1.2 then
+					entry.lastTouch = now
+					local myRoot = getRoot()
+					if myRoot then
+						pcall(function()
+							firetouchinterest(myRoot, anchor, 0)
+							firetouchinterest(myRoot, anchor, 1)
+						end)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Kill NPC: hỗ trợ cả Humanoid chuẩn, ValueObject/Attribute máu, và touch pulse cho NPC đặc biệt
+local function tryZeroCustomHealth(model)
+	for _, attr in ipairs({ "HP", "Health", "Hp", "Life" }) do
+		local v = model:GetAttribute(attr)
+		if type(v) == "number" and v > 0 then
+			pcall(function() model:SetAttribute(attr, 0) end)
+		end
+	end
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("NumberValue") or d:IsA("IntValue") then
+			local n = string.lower(d.Name)
+			if (n == "hp" or n == "health" or string.find(n, "hp", 1, true) or string.find(n, "health", 1, true)) and d.Value > 0 then
+				pcall(function() d.Value = 0 end)
+			end
+		end
+	end
+end
+
+local function stepKillNPC()
+	if not Config.KillNPC then return end
+	local root = getRoot()
+	if not root then return end
+	local myChar = LocalPlayer.Character
+	local now = os.clock()
+
+	for model, t in pairs(KillCooldownCache) do
+		if now > t then KillCooldownCache[model] = nil end
+	end
+
+	for _, m in ipairs(Workspace:GetDescendants()) do
+		if isNPCModel(m, myChar) then
+			local hum = m:FindFirstChildOfClass("Humanoid")
+			local anchor = getNPCAnchorPart(m)
+			if anchor and (anchor.Position - root.Position).Magnitude <= Config.KillRange then
+				local alive = (hum and hum.Health > 0) or (hum == nil)
+				if alive and not KillCooldownCache[m] then
+					KillCooldownCache[m] = now + 0.35
+					pcall(function()
+						if hum then
+							hum:TakeDamage(math.max(hum.MaxHealth, 1e6))
+							hum.Health = 0
+							hum:ChangeState(Enum.HumanoidStateType.Dead)
+						end
+						tryZeroCustomHealth(m)
 					end)
+					-- Thử touch/hitbox pulse cho NPC đặc biệt không nhận trực tiếp Health = 0
+					if firetouchinterest then
+						pcall(function()
+							for _, p in ipairs(m:GetDescendants()) do
+								if p:IsA("BasePart") and (p.Name == "HumanoidRootPart" or p.Name == "Head" or p.Name == "Hitbox" or p:FindFirstChildOfClass("TouchTransmitter")) then
+									firetouchinterest(root, p, 0)
+									firetouchinterest(root, p, 1)
+									break
+								end
+							end
+						end)
+					end
+					-- Fallback BreakJoints nếu NPC thường vẫn không chết sau 2 nhịp
+					if hum and hum.Health > 0 then
+						pcall(function() m:BreakJoints() end)
+					end
 				end
 			end
 		end
@@ -991,7 +1124,7 @@ local function tryMorphChara(returnAfter)
 	teleportBypass(morphPart.CFrame, "MorphChara")
 	local t0 = os.clock(); local changed = false
 	while os.clock() - t0 < 1.2 do
-		local c = LocalPlayer.Character; local h = c and c:FindFirstChild("Humanoid"); local r = c and c:FindFirstChild("HumanoidRootPart")
+		local c = LocalPlayer.Character; local h = c and c:FindFirstChildOfClass("Humanoid"); local r = c and c:FindFirstChild("HumanoidRootPart")
 		if r then pcall(function() if firetouchinterest then firetouchinterest(r, morphPart, 0); task.wait(0.03); firetouchinterest(r, morphPart, 1) end end) end
 		if h and (math.abs(h.MaxHealth - prevMax) > 0.5 or h.RigType ~= prevRig) then changed = true; break end
 		task.wait(0.15)
@@ -1078,18 +1211,6 @@ local function stepRangePickup()
 			local pos = obj.Parent and getPos(obj.Parent)
 			if pos and (pos - root.Position).Magnitude <= Config.PickupRange then
 				if Config.InstantPP then obj.HoldDuration = 0 end; firePrompt(obj)
-			end
-		end
-	end
-end
-
-local function stepKillNPC()
-	if not Config.KillNPC then return end; local root = getRoot(); if not root then return end
-	for _, m in ipairs(Workspace:GetDescendants()) do
-		if m:IsA("Model") and not Players:GetPlayerFromCharacter(m) then
-			local hum = m:FindFirstChildOfClass("Humanoid"); local hrp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
-			if hum and hrp and hum.Health > 0 and (hrp.Position - root.Position).Magnitude <= Config.KillRange then
-				pcall(function() hum.Health = 0; hum:TakeDamage(hum.MaxHealth) end)
 			end
 		end
 	end
@@ -1373,19 +1494,19 @@ local function buildMonoGUI()
 	addNumberRow(pages.Aim, "FOV Radius", "AimFOV", 40, 500, 40)
 	addNumberRow(pages.Aim, "Smooth", "AimSmooth", 0.1, 0.9, 0.1)
 
-	-- God (như cũ)
+	-- God
 	addToggle(pages.God, "God Mode", "GodMode", function() syncGodMode(player.Character) end)
 	addToggle(pages.God, "Block Skills / Hitboxes", "BlockSkills", function() syncGodMode(player.Character) end)
 	addToggle(pages.God, "Strip Smoke / Fog Effects", "StripSmoke", function() syncGodMode(player.Character); task.spawn(stripWorldSmoke) end)
 
-	-- NPC (Kill + Stun gỡ Humanoid + Show Range)
+	-- NPC
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 	addToggle(pages.NPC, "Show Kill Range", "ShowKillRange", function() syncHitbox() end)
-	addToggle(pages.NPC, "Stun NPC (Remove Humanoid)", "StunNPC", function(v) if not v then restoreStunnedNPCs() end end)
+	addToggle(pages.NPC, "Stun NPC (Freeze Safe)", "StunNPC", function(v) if not v then restoreStunnedNPCs() end end)
 	addNumberRow(pages.NPC, "Stun Range", "StunRange", 10, 600, 20, function() syncHitbox() end)
 	addToggle(pages.NPC, "Show Stun Range", "ShowStunRange", function() syncHitbox() end)
-	local restoreStunBtn = Instance.new("TextButton"); restoreStunBtn.Size = UDim2.new(1, -6, 0, 34); restoreStunBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); restoreStunBtn.TextColor3 = Color3.fromRGB(12, 12, 12); restoreStunBtn.Font = Enum.Font.GothamBold; restoreStunBtn.TextSize = 11; restoreStunBtn.Text = "RESTORE STUNNED HUMANOIDS"; restoreStunBtn.Parent = pages.NPC
+	local restoreStunBtn = Instance.new("TextButton"); restoreStunBtn.Size = UDim2.new(1, -6, 0, 34); restoreStunBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); restoreStunBtn.TextColor3 = Color3.fromRGB(12, 12, 12); restoreStunBtn.Font = Enum.Font.GothamBold; restoreStunBtn.TextSize = 11; restoreStunBtn.Text = "RESTORE STUNNED NPCS"; restoreStunBtn.Parent = pages.NPC
 	Instance.new("UICorner", restoreStunBtn).CornerRadius = UDim.new(0, 5); restoreStunBtn.MouseButton1Click:Connect(restoreStunnedNPCs)
 
 	-- Map
@@ -1533,7 +1654,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while task.wait(0.5) do
+	while task.wait(0.35) do
 		stepRangePickup(); stepKillNPC(); stepStunNPC(); applyMovementStats()
 	end
 end)
