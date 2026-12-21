@@ -1,1241 +1,261 @@
+-- UNDERTALE EVOLUTIONS | MIDNIGHT BLUE PREMIUM
+-- Reworked GUI (Clean, Animated, Keyless-ready with "true", Sans Icon + Floating Sprites)
+
 local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+local SoundService = game:GetService("SoundService")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
-local TeleportService = game:GetService("TeleportService")
-local AssetService = game:GetService("AssetService")
 
-local LocalPlayer = Players.LocalPlayer
-local player = LocalPlayer
+local player = Players.LocalPlayer
 
-pcall(function()
-	UserInputService.MouseIconEnabled = true
-	if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
-		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-	end
-end)
+local REQUIRED_KEY = "true"
+local CLICK_SOUND_ID = "rbxassetid://6895079853"
+local TITLE_ICON = "rbxassetid://504219138"
 
-local GRADIENT_PRESETS = {
-	{ name = "Mono",    c0 = Color3.fromRGB(255, 255, 255), c1 = Color3.fromRGB(145, 145, 145) },
-	{ name = "Silver",  c0 = Color3.fromRGB(240, 248, 255), c1 = Color3.fromRGB(120, 135, 155) },
-	{ name = "Ice",     c0 = Color3.fromRGB(185, 242, 255), c1 = Color3.fromRGB(90, 165, 255) },
-	{ name = "Crimson", c0 = Color3.fromRGB(255, 185, 185), c1 = Color3.fromRGB(235, 70, 70) },
+local ICON_HOME = "rbxassetid://6026568198"
+local ICON_SETTING = "rbxassetid://6031280882"
+local ICON_UNLOCK = "rbxassetid://6026568226"
+local ICON_LOCK = "rbxassetid://6026568210"
+
+local GUI_NAME = "UNDERTALE_EVOLUTIONS"
+
+-- CLEAN OLD GUI
+if CoreGui:FindFirstChild(GUI_NAME) then
+	CoreGui[GUI_NAME]:Destroy()
+end
+if player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild(GUI_NAME) then
+	player.PlayerGui[GUI_NAME]:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local okParent = pcall(function() screenGui.Parent = CoreGui end)
+if not okParent then
+	screenGui.Parent = player:WaitForChild("PlayerGui")
+end
+
+-- THEME
+local Theme = {
+	Background = Color3.fromRGB(14, 17, 25),
+	Surface    = Color3.fromRGB(20, 24, 36),
+	Card       = Color3.fromRGB(27, 33, 48),
+	TopBar     = Color3.fromRGB(17, 21, 31),
+
+	Accent     = Color3.fromRGB(95, 155, 255),
+	AccentDark = Color3.fromRGB(36, 68, 122),
+
+	Text       = Color3.fromRGB(242, 246, 255),
+	Muted      = Color3.fromRGB(140, 153, 178),
+	Border     = Color3.fromRGB(46, 58, 82),
+
+	Success    = Color3.fromRGB(85, 205, 145),
+	Danger     = Color3.fromRGB(238, 98, 112),
 }
 
-local SAVED_MAPS = {
-	{
-		name = "LoadingZone",
-		cframe = CFrame.new(3061.01, 268.70, 11554.36),
-		colors = { Color3.fromRGB(20, 20, 20), Color3.fromRGB(255, 255, 255) },
-	},
-	{
-		name = "AntiVoid",
-		cframe = CFrame.new(-3911.32, 105.12, -115.87),
-		colors = { Color3.fromRGB(255, 255, 255), Color3.fromRGB(235, 65, 65), Color3.fromRGB(70, 165, 255) },
-	},
-	{
-		name = "DoodleSphere",
-		cframe = CFrame.new(-5533.33, 105.12, -98.24),
-		colors = { Color3.fromRGB(255, 220, 70), Color3.fromRGB(255, 255, 255) },
-	},
-	{
-		name = "Terrain",
-		cframe = CFrame.new(-5425.84, 318.84, 3137.79),
-		colors = { Color3.fromRGB(175, 75, 255), Color3.fromRGB(240, 65, 95) },
-	},
-	{
-		name = "GasterRoom",
-		cframe = CFrame.new(-1086.04, 570.47, 1124.60),
-		colors = { Color3.fromRGB(25, 25, 25), Color3.fromRGB(145, 145, 145) },
-	},
-	{
-		name = "Mainframe",
-		cframe = CFrame.new(-3857.25, 61.59, 3005.28),
-		colors = { Color3.fromRGB(245, 250, 255), Color3.fromRGB(70, 185, 255) },
-	},
-}
+local function mix(a, b, t) return a:Lerp(b, t) end
 
-local DEFAULTS = {
-	InstantPP = false,
-	AutoPresent = false,
-	RangePickup = false,
-	PickupRange = 120,
-	ShowHitbox = false,
-	HitboxMode = "Auto",
-	KillNPC = false,
-	KillRange = 60,
-	VirtualSkin = true,
-	SpeedWalkLoop = false,
-	WalkSpeed = 24,
-	JumpBoost = false,
-	JumpPower = 65,
-	ItemESP = true,
-	ESPTextSize = 13,
-	ESPGradientIdx = 1,
-	ESPMaxDist = 600,
-	TextPingPong = true,
-	TPMode = "Hop", -- Hop | Instant | Soft
-	TPHopStep = 1400,
-	NoGroundTP = true,
-	TPFloatSec = 0.45,
-	GodMode = false,
-	BlockSkills = false,
-}
-
-local Config = {}
-for k, v in pairs(DEFAULTS) do Config[k] = v end
-
-local OUTFIT = {
-	DisplayName = "TRUE",
-	ExactHp = 70,
-	HpEpsilon = 0.05,
-	SkinColor = Color3.fromRGB(255, 226, 205),
-	ShirtId = 84140139348724,
-	PantsId = 123326655196662,
-	FaceMeshId = 87762328143458,
-	KorbloxMeshId = "rbxassetid://14331410389",
-	KorbloxTextureId = "rbxassetid://14331410470",
-	Items = {
-		{ Id = 137455530493245, AttachTo = "Head" },
-		{ Id = 95939080828150,  AttachTo = "Head" },
-		{ Id = 132926520056906, AttachTo = "Head" },
-		{ Id = 113967459410193, AttachTo = "Right Arm" },
-		{ Id = 137719421244351, AttachTo = "Torso" },
-	},
-}
-
-local GOD_MAX_HP = 1e9
-
-local SavedPP = {}
-local RangePart = nil
-local Busy = false
-local TpBusy = false
-local TpCooldownUntil = 0
-local PlaceTpBusy = false
-local FloatUntil = 0
-local FloatAnchorY = nil
-local SavedPartCollide = {}
-
-local cachedShirtTpl, cachedPantsTpl
-local activeGen = 0
-local hookedWorkspace = false
-local originalDisplayName = player.DisplayName
-local charConns = {}
-local godConns = {}
-local savedMaxHealth = nil
-local godSyncing = false
-local godDebounce = false
-local godConnToken = 0
-local uiRefreshFn = nil
-
-local espFolder = nil
-local espEntries = {}
-local lastEspScan = 0
-
-local titleLabelRef = nil
-local titleGradRef = nil
-
-local function buildColorSequence(colors)
-	if not colors or #colors == 0 then
-		return ColorSequence.new(Color3.fromRGB(255, 255, 255))
-	end
-	if #colors == 1 then
-		return ColorSequence.new(colors[1])
-	end
-	local keys = {}
-	for i, c in ipairs(colors) do
-		local t = (i - 1) / (#colors - 1)
-		table.insert(keys, ColorSequenceKeypoint.new(t, c))
-	end
-	return ColorSequence.new(keys)
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r)
+	c.Parent = obj
+	return c
 end
 
-local function clearConnList(list)
-	for i = #list, 1, -1 do
-		pcall(function() list[i]:Disconnect() end)
-		list[i] = nil
-	end
+local function stroke(obj, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
 end
 
-local function clearConns()
-	clearConnList(charConns)
+local function tween(obj, dur, props, style, dir)
+	local t = TweenService:Create(
+		obj,
+		TweenInfo.new(dur, style or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out),
+		props
+	)
+	t:Play()
+	return t
 end
 
-local function clearKorblox(char)
-	if not char then return end
-	local old = char:FindFirstChild("VirtualKorbloxMesh")
-	if old then pcall(function() old:Destroy() end) end
-	local base = char:FindFirstChild("Right Leg")
-	if base and base:IsA("BasePart") then
-		base.Transparency = 0
-		for _, d in ipairs(base:GetChildren()) do
-			if d:IsA("Decal") then d.Transparency = 0 end
-		end
-	end
+-- SOUND
+local clickTemplate = Instance.new("Sound")
+clickTemplate.SoundId = CLICK_SOUND_ID
+clickTemplate.Volume = 0.4
+clickTemplate.Parent = SoundService
+
+local function playClickSound()
+	local s = clickTemplate:Clone()
+	s.Parent = SoundService
+	s:Play()
+	s.Ended:Once(function() s:Destroy() end)
 end
 
-local function cleanupVirtualSkin(char)
-	local target = char or player.Character
-	local oldFolder = Workspace:FindFirstChild("VirtualSkin_" .. player.Name)
-	if oldFolder then pcall(function() oldFolder:Destroy() end) end
-	clearKorblox(target)
+local function pulseButton(btn)
+	local scale = btn:FindFirstChildOfClass("UIScale")
+	if not scale then
+		scale = Instance.new("UIScale")
+		scale.Parent = btn
+	end
+	scale.Scale = 0.94
+	tween(scale, 0.16, { Scale = 1 })
 end
 
-local function isExactHp(hum)
-	if not hum then return false end
-	if Config.GodMode then return true end
-	return math.abs(hum.MaxHealth - OUTFIT.ExactHp) <= OUTFIT.HpEpsilon
+local function makeLabel(parent, text, size, color, font)
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = color or Theme.Text
+	lbl.Font = font or Enum.Font.Gotham
+	lbl.TextSize = size or 12
+	lbl.Parent = parent
+	return lbl
 end
 
-local function isAllowedChar(char)
-	if not Config.VirtualSkin then return false end
-	if not char or not char.Parent or char.Name ~= player.Name then return false end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.RigType ~= Enum.HumanoidRigType.R6 then return false end
-	if not isExactHp(hum) then return false end
-	for _, name in ipairs({ "HumanoidRootPart", "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }) do
-		if not char:FindFirstChild(name) then return false end
-	end
-	return true
+local function makeButton(parent, text, size)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.BackgroundColor3 = Theme.Card
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.TextColor3 = Theme.Text
+	b.Font = Enum.Font.GothamSemibold
+	b.TextSize = 11
+	b.AutoButtonColor = false
+	b.Parent = parent
+	corner(b, 7)
+	return b
 end
 
-local function patchLabel(lbl, char)
-	if not (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) then return end
-	local myName = player.Name
-	local myDisplay = originalDisplayName
-	local fake = OUTFIT.DisplayName
+-- DIMENSIONS
+local KEY_W, KEY_H = 390, 166
+local MAIN_W, MAIN_H = 500, 300
+local TOP_H = 42
 
-	local function applyText()
-		if not isAllowedChar(char) then return end
-		local t = lbl.Text
-		if not t or t == "" then return end
-		local nextText = string.gsub(string.gsub(t, "@" .. myName, fake), myName, fake)
-		if myDisplay ~= "" and myDisplay ~= myName then
-			nextText = string.gsub(string.gsub(nextText, "@" .. myDisplay, fake), myDisplay, fake)
-		end
-		if nextText ~= t then lbl.Text = nextText end
-	end
+local isUnlocked = false
+local minimized = false
+local guiLocked = false
+local gradEnabled = false
 
-	applyText()
-	table.insert(charConns, lbl:GetPropertyChangedSignal("Text"):Connect(applyText))
+-- MAIN FRAME
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(KEY_W, KEY_H)
+mainFrame.Position = UDim2.new(0.5, -KEY_W / 2, 0.5, -KEY_H / 2)
+mainFrame.BackgroundColor3 = Theme.Background
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = false
+mainFrame.Active = true
+mainFrame.ZIndex = 2
+mainFrame.Parent = screenGui
+corner(mainFrame, 14)
+
+local mainStroke = stroke(mainFrame, Theme.Border, 1.2)
+
+local rootScale = Instance.new("UIScale")
+rootScale.Scale = 0.88
+rootScale.Parent = mainFrame
+
+local guiGradient = Instance.new("UIGradient")
+guiGradient.Enabled = false
+guiGradient.Rotation = 35
+guiGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(115, 155, 235))
+guiGradient.Parent = mainFrame
+
+-- TOP BAR
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, TOP_H)
+topBar.BackgroundColor3 = Theme.TopBar
+topBar.BorderSizePixel = 0
+topBar.ZIndex = 3
+topBar.Parent = mainFrame
+corner(topBar, 14)
+
+local topFix = Instance.new("Frame")
+topFix.Size = UDim2.new(1, 0, 0, 14)
+topFix.Position = UDim2.new(0, 0, 1, -14)
+topFix.BackgroundColor3 = Theme.TopBar
+topFix.BorderSizePixel = 0
+topFix.ZIndex = 3
+topFix.Parent = topBar
+
+local titleIcon = Instance.new("ImageLabel")
+titleIcon.Size = UDim2.fromOffset(24, 24)
+titleIcon.Position = UDim2.new(0, 12, 0.5, -12)
+titleIcon.BackgroundColor3 = Theme.Card
+titleIcon.BorderSizePixel = 0
+titleIcon.Image = TITLE_ICON
+titleIcon.ScaleType = Enum.ScaleType.Crop
+titleIcon.ZIndex = 4
+titleIcon.Parent = topBar
+corner(titleIcon, 6)
+stroke(titleIcon, Theme.Border, 1)
+
+local title = makeLabel(topBar, "Undertale Evolutions", 13, Theme.Text, Enum.Font.GothamBold)
+title.Size = UDim2.new(1, -155, 0, 18)
+title.Position = UDim2.fromOffset(43, 5)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextTruncate = Enum.TextTruncate.AtEnd
+title.ZIndex = 4
+
+local subtitle = makeLabel(topBar, "MIDNIGHT HUB", 8, Theme.Muted, Enum.Font.GothamMedium)
+subtitle.Size = UDim2.new(1, -155, 0, 12)
+subtitle.Position = UDim2.fromOffset(43, 23)
+subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.ZIndex = 4
+
+local function topButton(text, xOff, bg, fg)
+	local b = makeButton(topBar, text, UDim2.fromOffset(26, 26))
+	b.Position = UDim2.new(1, xOff, 0.5, -13)
+	b.BackgroundColor3 = bg
+	b.TextColor3 = fg or Theme.Text
+	b.ZIndex = 5
+	return b
 end
 
-local function scanGuiContainer(container, char)
-	for _, d in ipairs(container:GetDescendants()) do
-		if d:IsA("TextLabel") or d:IsA("TextButton") then patchLabel(d, char) end
-	end
-end
-
-local function hookOverheadNames(char)
-	if not isAllowedChar(char) then return end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum and (hum.DisplayName == originalDisplayName or hum.DisplayName == "") then
-		hum.DisplayName = OUTFIT.DisplayName
-	end
-
-	scanGuiContainer(char, char)
-	table.insert(charConns, char.DescendantAdded:Connect(function(d)
-		if not isAllowedChar(char) then return end
-		if d:IsA("TextLabel") or d:IsA("TextButton") then
-			patchLabel(d, char)
-		elseif d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
-			task.defer(scanGuiContainer, d, char)
-		end
-	end))
-
-	if hookedWorkspace then return end
-	hookedWorkspace = true
-
-	Workspace.DescendantAdded:Connect(function(d)
-		local cur = player.Character
-		if not cur or not isAllowedChar(cur) then return end
-		if d:IsA("BillboardGui") then
-			local adornee = d.Adornee
-			if (adornee and adornee:IsDescendantOf(cur)) or string.find(string.lower(d.Name), string.lower(player.Name), 1, true) then
-				task.defer(scanGuiContainer, d, cur)
-			end
-		elseif d:IsA("TextLabel") or d:IsA("TextButton") then
-			local bb = d:FindFirstAncestorOfClass("BillboardGui")
-			if bb and (bb.Adornee == cur:FindFirstChild("Head") or string.find(string.lower(bb.Name), string.lower(player.Name), 1, true)) then
-				patchLabel(d, cur)
-			end
-		end
-	end)
-end
-
-local function toAssetUrl(v)
-	local s = tostring(v or "")
-	if s == "" or s == "0" then return "" end
-	if string.find(s, "rbxassetid://", 1, true) or string.find(s, "http", 1, true) then return s end
-	return "rbxassetid://" .. s
-end
-
-local function loadRoot(assetId)
-	local okObj, objs = pcall(function()
-		return game:GetObjects("rbxassetid://" .. tostring(assetId))
-	end)
-	if okObj and type(objs) == "table" and #objs > 0 then return objs[1] end
-	return nil
-end
-
-local function resolveTemplates()
-	if not cachedShirtTpl then
-		local obj = loadRoot(OUTFIT.ShirtId)
-		if obj then
-			local shirt = obj:IsA("Shirt") and obj or obj:FindFirstChildOfClass("Shirt")
-			if shirt then cachedShirtTpl = toAssetUrl(shirt.ShirtTemplate) end
-			pcall(function() obj:Destroy() end)
-		end
-	end
-	if not cachedPantsTpl then
-		local obj = loadRoot(OUTFIT.PantsId)
-		if obj then
-			local pants = obj:IsA("Pants") and obj or obj:FindFirstChildOfClass("Pants")
-			if pants then cachedPantsTpl = toAssetUrl(pants.PantsTemplate) end
-			pcall(function() obj:Destroy() end)
-		end
-	end
-end
-
-local function applySkin(char)
-	local c = OUTFIT.SkinColor
-	local bc = char:FindFirstChildOfClass("BodyColors")
-	if bc then
-		bc.HeadColor3, bc.TorsoColor3 = c, c
-		bc.LeftArmColor3, bc.RightArmColor3 = c, c
-		bc.LeftLegColor3, bc.RightLegColor3 = c, c
-	end
-	for _, name in ipairs({ "Head", "Torso", "Left Arm", "Right Arm", "Left Leg" }) do
-		local p = char:FindFirstChild(name)
-		if p and p:IsA("BasePart") then
-			p.Color = c
-			if name == "Torso" then p.Transparency = 0 end
-		end
-	end
-end
-
-local function applyClothing(char, gen)
-	if gen ~= activeGen or not isAllowedChar(char) then return end
-	resolveTemplates()
-	if gen ~= activeGen or not isAllowedChar(char) then return end
-	if cachedShirtTpl and cachedShirtTpl ~= "" then
-		local shirt = char:FindFirstChildOfClass("Shirt") or Instance.new("Shirt")
-		shirt.ShirtTemplate = cachedShirtTpl
-		shirt.Parent = char
-	end
-	if cachedPantsTpl and cachedPantsTpl ~= "" then
-		local pants = char:FindFirstChildOfClass("Pants") or Instance.new("Pants")
-		pants.PantsTemplate = cachedPantsTpl
-		pants.Parent = char
-	end
-end
-
-local function applyFaceMesh(char, gen)
-	if gen ~= activeGen or not isAllowedChar(char) then return end
-	local head = char:FindFirstChild("Head")
-	if not head then return end
-	for _, child in ipairs(head:GetChildren()) do
-		if child:IsA("Decal") then child.Transparency = 1
-		elseif child.Name == "VirtualFaceMesh" then child:Destroy() end
-	end
-	local root = loadRoot(OUTFIT.FaceMeshId)
-	if not root then return end
-	if gen ~= activeGen or not isAllowedChar(char) then pcall(function() root:Destroy() end) return end
-	local mesh = root:IsA("SpecialMesh") and root or root:FindFirstChildWhichIsA("SpecialMesh", true)
-	if not mesh then pcall(function() root:Destroy() end) return end
-	local oldHeadMesh = head:FindFirstChildOfClass("SpecialMesh")
-	if oldHeadMesh then
-		oldHeadMesh.MeshId = mesh.MeshId
-		if mesh.TextureId ~= "" then oldHeadMesh.TextureId = mesh.TextureId end
-		oldHeadMesh.Scale = mesh.Scale
-		pcall(function() root:Destroy() end)
-		return
-	end
-	local part = Instance.new("Part")
-	part.Name = "VirtualFaceMesh"
-	part.Size = Vector3.new(1.2, 1.2, 1.2)
-	part.CanCollide, part.Massless, part.Anchored = false, true, false
-	part.CFrame = head.CFrame
-	mesh.Parent = part
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0, weld.Part1, weld.Parent = head, part, part
-	part.Parent = head
-	if root ~= mesh then pcall(function() root:Destroy() end) end
-end
-
-local function applyKorblox(char, gen)
-	if gen ~= activeGen or not isAllowedChar(char) then
-		clearKorblox(char)
-		return
-	end
-	local base = char:FindFirstChild("Right Leg")
-	if not base then return end
-	base.Transparency = 1
-	for _, d in ipairs(base:GetChildren()) do
-		if d:IsA("Decal") then d.Transparency = 1 end
-	end
-	local old = char:FindFirstChild("VirtualKorbloxMesh")
-	if old then old:Destroy() end
-	local k = Instance.new("MeshPart")
-	k.Name = "VirtualKorbloxMesh"
-	k.Size = Vector3.new(1, 1, 1)
-	k.CanCollide, k.Massless, k.Anchored = false, true, false
-	k.Parent = char
-	pcall(function()
-		k.MeshId = OUTFIT.KorbloxMeshId
-		k.TextureID = OUTFIT.KorbloxTextureId
-		k.LocalTransparencyModifier = 0
-	end)
-	local weld = Instance.new("Weld")
-	weld.Part0, weld.Part1, weld.Parent = base, k, base
-	weld.C0 = CFrame.new(0, 0.65, 0) * CFrame.Angles(0, math.rad(180), 0)
-end
-
-local function fixAccessoryVisibility(model)
-	for _, p in ipairs(model:GetDescendants()) do
-		if p:IsA("BasePart") then
-			p.CanCollide, p.Massless, p.Anchored = false, true, false
-			if p.Transparency > 0.95 then p.Transparency = 0 end
-			pcall(function() p.LocalTransparencyModifier = 0 end)
-		end
-	end
-end
-
-local function spawnAndWeld(char, folder, entry, gen)
-	if gen ~= activeGen or not isAllowedChar(char) then return end
-	local targetPart = char:FindFirstChild(entry.AttachTo) or char:FindFirstChild("HumanoidRootPart")
-	if not targetPart then return end
-	local model = loadRoot(entry.Id)
-	if not model then return end
-	if gen ~= activeGen or not folder.Parent or not isAllowedChar(char) then
-		pcall(function() model:Destroy() end)
-		return
-	end
-	local handle = model:FindFirstChild("Handle", true) or model:FindFirstChildWhichIsA("BasePart", true)
-	if not handle then pcall(function() model:Destroy() end) return end
-	fixAccessoryVisibility(model)
-	local itemAtt = handle:FindFirstChildWhichIsA("Attachment")
-	local charAtt = itemAtt and targetPart:FindFirstChild(itemAtt.Name)
-	handle.CFrame = (itemAtt and charAtt) and (charAtt.WorldCFrame * itemAtt.CFrame:Inverse()) or targetPart.CFrame
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0, weld.Part1, weld.Parent = targetPart, handle, handle
-	model.Parent = folder
-end
-
-local function applyFullSkin(char)
-	activeGen = activeGen + 1
-	local gen = activeGen
-	clearConns()
-
-	if not Config.VirtualSkin then
-		cleanupVirtualSkin(char)
-		return
-	end
-
-	char:WaitForChild("HumanoidRootPart", 6)
-	local hum = char:WaitForChild("Humanoid", 6)
-	if gen ~= activeGen then return end
-
-	local function pauseForMorph()
-		activeGen = activeGen + 1
-		cleanupVirtualSkin(char)
-	end
-
-	if hum then
-		table.insert(charConns, hum:GetPropertyChangedSignal("MaxHealth"):Connect(function()
-			if not Config.VirtualSkin or Config.GodMode then return end
-			if isExactHp(hum) then
-				task.defer(applyFullSkin, char)
-			else
-				pauseForMorph()
-			end
-		end))
-		table.insert(charConns, hum:GetPropertyChangedSignal("RigType"):Connect(function()
-			if hum.RigType ~= Enum.HumanoidRigType.R6 then
-				pauseForMorph()
-			end
-		end))
-	end
-
-	if not isAllowedChar(char) then
-		cleanupVirtualSkin(char)
-		return
-	end
-
-	cleanupVirtualSkin(char)
-	local folder = Instance.new("Folder")
-	folder.Name = "VirtualSkin_" .. player.Name
-	folder.Parent = Workspace
-
-	hookOverheadNames(char)
-	applySkin(char)
-	applyClothing(char, gen)
-	applyFaceMesh(char, gen)
-	applyKorblox(char, gen)
-
-	for _, child in ipairs(char:GetChildren()) do
-		if child:IsA("Accessory") then child:Destroy() end
-	end
-
-	for _, entry in ipairs(OUTFIT.Items) do
-		if gen ~= activeGen or not isAllowedChar(char) then
-			cleanupVirtualSkin(char)
-			return
-		end
-		task.spawn(spawnAndWeld, char, folder, entry, gen)
-	end
-end
-
-local function neutralizeSkillDesc(desc)
-	if not Config.BlockSkills or not desc then return end
-	local nameLower = string.lower(desc.Name)
-	if desc:IsA("BasePart") and (
-		string.find(nameLower, "hitbox", 1, true) or
-		string.find(nameLower, "skill", 1, true) or
-		string.find(nameLower, "dmg", 1, true) or
-		string.find(nameLower, "damage", 1, true) or
-		string.find(nameLower, "projectile", 1, true)
-	) then
-		pcall(function()
-			desc.CanTouch = false
-			desc.CanQuery = false
-			desc.Transparency = 1
-		end)
-	elseif desc:IsA("ForceField") then
-		pcall(function() desc.Visible = false end)
-	end
-end
-
-local function clampHumGod(hum)
-	if not hum or not hum.Parent then return false end
-	return pcall(function()
-		if hum:GetState() == Enum.HumanoidStateType.Dead then
-			hum:ChangeState(Enum.HumanoidStateType.Running)
-		end
-		if hum.MaxHealth ~= GOD_MAX_HP then
-			hum.MaxHealth = GOD_MAX_HP
-		end
-		if hum.Health < GOD_MAX_HP then
-			hum.Health = GOD_MAX_HP
-		end
-	end)
-end
-
-local function syncGodState(char)
-	local targetChar = char or player.Character
-	clearConnList(godConns)
-	godConnToken = godConnToken + 1
-	local token = godConnToken
-	godDebounce = false
-	if not targetChar then return end
-
-	local hum = targetChar:FindFirstChildOfClass("Humanoid")
-	if hum then
-		if Config.GodMode then
-			if not savedMaxHealth and hum.MaxHealth > 0 and hum.MaxHealth < 1e8 then
-				savedMaxHealth = hum.MaxHealth
-			end
-
-			pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false) end)
-			godSyncing = true
-			clampHumGod(hum)
-			godSyncing = false
-
-			table.insert(godConns, hum.HealthChanged:Connect(function(hp)
-				if token ~= godConnToken or not Config.GodMode or godSyncing or godDebounce then return end
-				if hp ~= hp or hp < GOD_MAX_HP * 0.5 then
-					godDebounce = true
-					godSyncing = true
-					task.defer(function()
-						if token == godConnToken and Config.GodMode then
-							clampHumGod(hum)
-						end
-						godSyncing = false
-						task.wait(0.05)
-						godDebounce = false
-					end)
-				end
-			end))
-
-			table.insert(godConns, hum.Died:Connect(function()
-				if token ~= godConnToken or not Config.GodMode or godDebounce then return end
-				godDebounce = true
-				godSyncing = true
-				task.defer(function()
-					if token == godConnToken and Config.GodMode then
-						clampHumGod(hum)
-					end
-					godSyncing = false
-					task.wait(0.1)
-					godDebounce = false
-				end)
-			end))
-		else
-			local restoreHp = savedMaxHealth or (hum.MaxHealth < 1e8 and hum.MaxHealth or 100)
-			godSyncing = true
-			pcall(function()
-				hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
-				hum.MaxHealth = restoreHp
-				hum.Health = (hum.Health <= 0) and restoreHp or math.min(hum.Health, restoreHp)
-				if hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Dead then
-					hum:ChangeState(Enum.HumanoidStateType.Running)
-				end
-			end)
-			godSyncing = false
-		end
-	end
-
-	if Config.BlockSkills then
-		for _, desc in ipairs(targetChar:GetDescendants()) do
-			neutralizeSkillDesc(desc)
-		end
-		table.insert(godConns, targetChar.DescendantAdded:Connect(function(desc)
-			if token == godConnToken then
-				neutralizeSkillDesc(desc)
-			end
-		end))
-	end
-end
-
-local mt = getrawmetatable and getrawmetatable(game)
-if mt and newcclosure and setreadonly and checkcaller and not mt.__godHooked then
-	pcall(function()
-		local oldNamecall = mt.__namecall
-		setreadonly(mt, false)
-		mt.__godHooked = true
-		mt.__namecall = newcclosure(function(self, ...)
-			if not checkcaller() and (Config.GodMode or Config.BlockSkills) then
-				if getnamecallmethod() == "TakeDamage" and typeof(self) == "Instance" and self:IsA("Humanoid") then
-					local char = player.Character
-					if char and self:IsDescendantOf(char) then
-						return nil
-					end
-				end
-			end
-			return oldNamecall(self, ...)
-		end)
-		setreadonly(mt, true)
-	end)
-end
-
-if player.Character then
-	task.spawn(applyFullSkin, player.Character)
-	syncGodState(player.Character)
-end
-player.CharacterAdded:Connect(function(char)
-	savedMaxHealth = nil
-	clearConns()
-	cleanupVirtualSkin(char)
-	task.defer(applyFullSkin, char)
-	task.defer(syncGodState, char)
-end)
-
-local function getRoot()
-	local char = LocalPlayer.Character
-	return char and char:FindFirstChild("HumanoidRootPart")
-end
-
-local function setInstantPP(enable)
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") then
-			if enable then
-				if SavedPP[obj] == nil then SavedPP[obj] = obj.HoldDuration end
-				obj.HoldDuration = 0
-			elseif SavedPP[obj] ~= nil then
-				obj.HoldDuration = SavedPP[obj]
-				SavedPP[obj] = nil
-			end
-		end
-	end
-end
-
-local function findPrompt(obj)
-	if obj:IsA("ProximityPrompt") then return obj end
-	for _, d in ipairs(obj:GetDescendants()) do
-		if d:IsA("ProximityPrompt") then return d end
-	end
-	return nil
-end
-
-local function getPos(obj)
-	if obj:IsA("BasePart") then return obj.Position end
-	if obj:IsA("Model") then
-		if obj.PrimaryPart then return obj.PrimaryPart.Position end
-		local p = obj:FindFirstChildWhichIsA("BasePart", true)
-		return p and p.Position
-	end
-	return nil
-end
-
-local function firePrompt(prompt)
-	if not prompt or not prompt.Parent then return end
-	prompt.HoldDuration = 0
-	pcall(function()
-		if fireproximityprompt then
-			fireproximityprompt(prompt)
-		else
-			prompt:InputHoldBegin()
-			task.wait(0.05)
-			prompt:InputHoldEnd()
-		end
-	end)
-end
-
-local function getPresents()
-	local list = {}
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if string.find(string.lower(obj.Name), "present", 1, true) then
-			local pos = getPos(obj)
-			local prompt = findPrompt(obj)
-			if pos and prompt then
-				table.insert(list, { obj = obj, pos = pos, prompt = prompt })
-			end
-		end
-	end
-	return list
-end
-
-local function getActiveHitboxRadius()
-	if Config.HitboxMode == "Pickup" then return Config.PickupRange end
-	if Config.HitboxMode == "Kill" then return Config.KillRange end
-	local r = 0
-	if Config.RangePickup then r = math.max(r, Config.PickupRange) end
-	if Config.KillNPC then r = math.max(r, Config.KillRange) end
-	if r == 0 then r = math.max(Config.PickupRange, Config.KillRange) end
-	return r
-end
-
-local function syncHitbox()
-	local root = getRoot()
-	if not Config.ShowHitbox or not root then
-		if RangePart then RangePart:Destroy(); RangePart = nil end
-		return
-	end
-	if not RangePart then
-		RangePart = Instance.new("Part")
-		RangePart.Name = "DeltaRangeHitbox"
-		RangePart.Shape = Enum.PartType.Ball
-		RangePart.Material = Enum.Material.ForceField
-		RangePart.Color = Color3.fromRGB(255, 255, 255)
-		RangePart.Transparency = 0.72
-		RangePart.Anchored = true
-		RangePart.CanCollide = false
-		RangePart.CastShadow = false
-		RangePart.Parent = Workspace
-	end
-	local d = getActiveHitboxRadius() * 2
-	RangePart.Size = Vector3.new(d, d, d)
-	RangePart.CFrame = root.CFrame
-end
-
-local function zeroPhysics(char, root)
-	pcall(function()
-		if root then
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			root.Velocity = Vector3.zero
-			root.RotVelocity = Vector3.zero
-		end
-		for _, p in ipairs(char:GetDescendants()) do
-			if p:IsA("BasePart") then
-				p.AssemblyLinearVelocity = Vector3.zero
-				p.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-	end)
-end
-
-local function setCharNoCollide(char, enable)
-	if not char then return end
-	if enable then
-		table.clear(SavedPartCollide)
-		for _, p in ipairs(char:GetDescendants()) do
-			if p:IsA("BasePart") then
-				SavedPartCollide[p] = p.CanCollide
-				p.CanCollide = false
-			end
-		end
-	else
-		for p, oldVal in pairs(SavedPartCollide) do
-			if p and p.Parent then
-				p.CanCollide = oldVal
-			end
-		end
-		table.clear(SavedPartCollide)
-	end
-end
-
-local function armAirGrace(root, hum, duration)
-	if not Config.NoGroundTP or not root then return end
-	local sec = math.clamp(tonumber(duration) or Config.TPFloatSec or 0.45, 0.1, 2.5)
-	FloatUntil = os.clock() + sec
-	FloatAnchorY = root.Position.Y + 0.35
-	pcall(function()
-		if hum then
-			hum:ChangeState(Enum.HumanoidStateType.Freefall)
-		end
-		root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 0, root.AssemblyLinearVelocity.Z)
-	end)
-end
-
-local function teleportBypass(cf)
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not root or not cf then return end
-	if TpBusy or os.clock() < TpCooldownUntil then return end
-
-	TpBusy = true
-	TpCooldownUntil = os.clock() + 0.35
-
-	local mode = Config.TPMode or "Hop"
-	if hum and hum.Sit then
-		hum.Sit = false
-		task.wait(0.03)
-	end
-	if hum and hum.SeatPart then
-		pcall(function() hum.SeatPart:Sit(nil) end)
-	end
-
-	local startPos = root.Position
-	local targetPos = cf.Position
-	local dist = (targetPos - startPos).Magnitude
-
-	setCharNoCollide(char, true)
-
-	if mode == "Soft" then
-		pcall(function()
-			char:PivotTo(cf)
-			zeroPhysics(char, root)
-		end)
-	elseif mode == "Instant" then
-		pcall(function()
-			if hum then hum.PlatformStand = true end
-			char:PivotTo(cf)
-			zeroPhysics(char, root)
-		end)
-		RunService.Heartbeat:Wait()
-		pcall(function()
-			if hum then
-				hum.PlatformStand = false
-				hum:ChangeState(Enum.HumanoidStateType.Freefall)
-			end
-		end)
-	else
-		local stepSize = math.max(900, tonumber(Config.TPHopStep) or 1400)
-		local steps = math.clamp(math.ceil(dist / stepSize), 1, 4)
-		for i = 1, steps do
-			char = LocalPlayer.Character
-			root = char and char:FindFirstChild("HumanoidRootPart")
-			if not char or not root then break end
-			local alpha = i / steps
-			local stepCF = (i == steps) and cf or CFrame.new(startPos:Lerp(targetPos, alpha)) * cf.Rotation
-			pcall(function()
-				char:PivotTo(stepCF)
-				zeroPhysics(char, root)
-			end)
-			if i < steps then
-				task.wait(0.05)
-			end
-		end
-	end
-
-	setCharNoCollide(char, false)
-	char = LocalPlayer.Character
-	root = char and char:FindFirstChild("HumanoidRootPart")
-	hum = char and char:FindFirstChildOfClass("Humanoid")
-	if root then
-		armAirGrace(root, hum, Config.TPFloatSec)
-	end
-	TpBusy = false
-end
-
-local function runPresentCycle()
-	if Busy then return end
-	local root = getRoot()
-	if not root then return end
-	local targets = getPresents()
-	if #targets == 0 then return end
-	Busy = true
-	local origin = root.CFrame
-	local prevPP = Config.InstantPP
-	setInstantPP(true)
-	for _, item in ipairs(targets) do
-		if not Config.AutoPresent then break end
-		if item.obj and item.obj.Parent and item.prompt and item.prompt.Parent then
-			teleportBypass(CFrame.new(item.pos + Vector3.new(0, 3, 0)))
-			task.wait(0.55)
-			firePrompt(item.prompt)
-			task.wait(0.45)
-		end
-	end
-	teleportBypass(origin)
-	if not prevPP then setInstantPP(false) end
-	Busy = false
-end
-
-local function stepRangePickup()
-	if Busy or not Config.RangePickup then return end
-	local root = getRoot()
-	if not root then return end
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and obj.Enabled then
-			local p = obj.Parent
-			local pos = p and getPos(p)
-			if pos and (pos - root.Position).Magnitude <= Config.PickupRange then
-				if Config.InstantPP then obj.HoldDuration = 0 end
-				firePrompt(obj)
-			end
-		end
-	end
-end
-
-local function stepKillNPC()
-	if not Config.KillNPC then return end
-	local root = getRoot()
-	if not root then return end
-	for _, m in ipairs(Workspace:GetDescendants()) do
-		if m:IsA("Model") and not Players:GetPlayerFromCharacter(m) then
-			local hum = m:FindFirstChildOfClass("Humanoid")
-			local hrp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
-			if hum and hrp and hum.Health > 0 and (hrp.Position - root.Position).Magnitude <= Config.KillRange then
-				pcall(function()
-					hum.Health = 0
-					hum:TakeDamage(hum.MaxHealth)
-				end)
-			end
-		end
-	end
-end
-
-local function fetchGamePlaces()
-	local places = {}
-	local seen = {}
-
-	local function addPlace(name, placeId)
-		local id = tonumber(placeId)
-		if not id or id <= 0 or seen[id] then return end
-		seen[id] = true
-		table.insert(places, { name = tostring(name or ("Place " .. id)), placeId = id })
-	end
-
-	local ok, pages = pcall(function()
-		return AssetService:GetGamePlacesAsync()
-	end)
-	if ok and pages then
-		while true do
-			local current = pages:GetCurrentPage()
-			for _, item in ipairs(current) do
-				addPlace(item.Name, item.PlaceId)
-			end
-			if pages.IsFinished then break end
-			pages:AdvanceToNextPageAsync()
-		end
-	end
-
-	if #places == 0 and game.PlaceId and game.PlaceId > 0 then
-		addPlace("Current Place", game.PlaceId)
-	end
-	return places
-end
-
-local function teleportToPlace(placeId, statusLbl)
-	local id = tonumber(placeId)
-	if not id or id <= 0 then
-		if statusLbl then statusLbl.Text = "PlaceId không hợp lệ" end
-		return
-	end
-	if PlaceTpBusy then return end
-	PlaceTpBusy = true
-
-	if statusLbl then statusLbl.Text = "Đang TP -> " .. tostring(id) .. "..." end
-
-	task.spawn(function()
-		local okAsync, errAsync = pcall(function()
-			TeleportService:TeleportAsync(id, { LocalPlayer })
-		end)
-
-		if not okAsync then
-			task.wait(0.35)
-			local okLegacy, errLegacy = pcall(function()
-				TeleportService:Teleport(id, LocalPlayer)
-			end)
-			if not okLegacy and statusLbl then
-				statusLbl.Text = "TP lỗi: " .. tostring(errLegacy or errAsync)
-			end
-		end
-
-		task.wait(2.5)
-		PlaceTpBusy = false
-	end)
-end
-
-local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
-
-local function isDropCandidate(obj)
-	if obj:IsA("ProximityPrompt") then
-		local p = obj.Parent
-		if p and not Players:GetPlayerFromCharacter(p:FindFirstAncestorOfClass("Model")) then
-			return p
-		end
-		return nil
-	end
-	if obj:IsA("BasePart") or obj:IsA("Model") then
-		if Players:GetPlayerFromCharacter(obj:FindFirstAncestorOfClass("Model")) then return nil end
-		local low = string.lower(obj.Name)
-		for _, k in ipairs(ITEM_KEYWORDS) do
-			if string.find(low, k, 1, true) then
-				return obj
-			end
-		end
-	end
-	return nil
-end
-
-local function ensureEspFolder()
-	if espFolder and espFolder.Parent then return espFolder end
-	local pg = player:FindFirstChildOfClass("PlayerGui")
-	if not pg then return nil end
-	local old = pg:FindFirstChild("DeltaItemEspStore")
-	if old then old:Destroy() end
-	espFolder = Instance.new("Folder")
-	espFolder.Name = "DeltaItemEspStore"
-	espFolder.Parent = pg
-	return espFolder
-end
-
-local function clearEspEntries()
-	for obj, entry in pairs(espEntries) do
-		if entry.gui then pcall(function() entry.gui:Destroy() end) end
-		espEntries[obj] = nil
-	end
-end
-
-local function scanDropItems()
-	if not Config.ItemESP then
-		clearEspEntries()
-		return
-	end
-	local store = ensureEspFolder()
-	if not store then return end
-
-	local activeTargets = {}
-	local count = 0
-	for _, d in ipairs(Workspace:GetDescendants()) do
-		if count >= 120 then break end
-		local target = isDropCandidate(d)
-		if target and getPos(target) then
-			activeTargets[target] = true
-			count = count + 1
-			if not espEntries[target] then
-				local bb = Instance.new("BillboardGui")
-				bb.Name = "ItemESP"
-				bb.AlwaysOnTop = true
-				bb.MaxDistance = Config.ESPMaxDist
-				bb.Size = UDim2.fromOffset(150, 26)
-				bb.StudsOffset = Vector3.new(0, 2.2, 0)
-				bb.Parent = store
-
-				local lbl = Instance.new("TextLabel")
-				lbl.Size = UDim2.fromScale(1, 1)
-				lbl.BackgroundTransparency = 1
-				lbl.Font = Enum.Font.GothamBold
-				lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-				lbl.TextStrokeTransparency = 0.25
-				lbl.TextWrapped = false
-				lbl.Parent = bb
-
-				local grad = Instance.new("UIGradient")
-				grad.Parent = lbl
-
-				local scale = Instance.new("UIScale")
-				scale.Parent = lbl
-
-				espEntries[target] = { gui = bb, lbl = lbl, grad = grad, scale = scale }
-			end
-		end
-	end
-
-	for obj, entry in pairs(espEntries) do
-		if not activeTargets[obj] or not obj.Parent then
-			if entry.gui then pcall(function() entry.gui:Destroy() end) end
-			espEntries[obj] = nil
-		end
-	end
-end
-
-local function updateItemESP(t)
-	if not Config.ItemESP then
-		clearEspEntries()
-		return
-	end
-	if os.clock() - lastEspScan > 1.2 then
-		lastEspScan = os.clock()
-		scanDropItems()
-	end
-
-	local root = getRoot()
-	local preset = GRADIENT_PRESETS[Config.ESPGradientIdx] or GRADIENT_PRESETS[1]
-	local seq = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, preset.c0),
-		ColorSequenceKeypoint.new(1, preset.c1),
-	})
-	local wave = Config.TextPingPong and (math.sin((t or os.clock()) * 3.2) * 0.35) or 0
-
-	for obj, entry in pairs(espEntries) do
-		local pos = obj.Parent and getPos(obj)
-		if not pos or not entry.gui then
-			if entry.gui then pcall(function() entry.gui:Destroy() end) end
-			espEntries[obj] = nil
-		else
-			local dist = root and (pos - root.Position).Magnitude or 0
-			local inRange = dist <= Config.ESPMaxDist
-			entry.gui.Enabled = inRange
-			entry.gui.MaxDistance = Config.ESPMaxDist
-			entry.gui.Adornee = obj:IsA("BasePart") and obj or (obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)))
-
-			entry.lbl.TextSize = Config.ESPTextSize
-			entry.lbl.Text = string.format("%s [%dm]", obj.Name, math.floor(dist))
-			entry.lbl.Position = UDim2.new(wave * 0.06, 0, 0, 0)
-			entry.grad.Color = seq
-			entry.grad.Offset = Vector2.new(wave, 0)
-
-			local s = math.clamp(140 / math.max(dist, 140), 0.55, 1.0)
-			entry.scale.Scale = s
-		end
-	end
-end
-
-local function applyMovementStats()
-	if TpBusy then return end
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum then return end
-	if Config.SpeedWalkLoop and math.abs(hum.WalkSpeed - Config.WalkSpeed) > 0.5 then
-		hum.WalkSpeed = Config.WalkSpeed
-	end
-	if Config.JumpBoost then
-		if not hum.UseJumpPower then hum.UseJumpPower = true end
-		if math.abs(hum.JumpPower - Config.JumpPower) > 0.5 then
-			hum.JumpPower = Config.JumpPower
-		end
-	end
-end
-
-local function resetDefaults()
-	for k, v in pairs(DEFAULTS) do
-		Config[k] = v
-	end
-	TpCooldownUntil = 0
-	FloatUntil = 0
-	FloatAnchorY = nil
-	setInstantPP(false)
-	syncHitbox()
-	updateItemESP()
-	local char = LocalPlayer.Character
-	syncGodState(char)
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		hum.WalkSpeed = 16
-		hum.UseJumpPower = true
-		hum.JumpPower = 50
-	end
-	if Config.VirtualSkin and char then
-		task.spawn(applyFullSkin, char)
-	end
-	if uiRefreshFn then uiRefreshFn() end
-end
-
-local function buildMonoGUI()
-	local pg = player:FindFirstChildOfClass("PlayerGui")
-	if not pg then return end
-	local old = pg:FindFirstChild("TruechanceGui")
-	if old then old:Destroy() end
-
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "TruechanceGui"
-	gui.ResetOnSpawn = false
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	gui.Parent = pg
-
-	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(540, 355)
-	main.Position = UDim2.new(0.5, -270, 0.5, -177)
-	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
-	main.BorderSizePixel = 0
-	main.Active = true
-	main.Parent = gui
-	Instance.new("UIStroke", main).Color = Color3.fromRGB(240, 240, 240)
-	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 6)
-
-	local top = Instance.new("Frame")
-	top.Size = UDim2.new(1, 0, 0, 36)
-	top.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-	top.BorderSizePixel = 0
-	top.Parent = main
-	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 6)
-
-	local titleHolder = Instance.new("Frame")
-	titleHolder.Size = UDim2.new(1, -80, 1, 0)
-	titleHolder.Position = UDim2.fromOffset(12, 0)
-	titleHolder.BackgroundTransparency = 1
-	titleHolder.ClipsDescendants = true
-	titleHolder.Parent = top
-
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, 0, 1, 0)
-	title.BackgroundTransparency = 1
-	title.Text = "Truechance"
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 13
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Parent = titleHolder
-	titleLabelRef = title
-
-	local titleGrad = Instance.new("UIGradient")
-	titleGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(140, 140, 140)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
-	})
-	titleGrad.Parent = title
-	titleGradRef = titleGrad
-
-	local minBtn = Instance.new("TextButton")
-	minBtn.Size = UDim2.fromOffset(28, 24)
-	minBtn.Position = UDim2.new(1, -68, 0.5, -12)
-	minBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-	minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	minBtn.Font = Enum.Font.GothamBold
-	minBtn.TextSize = 13
-	minBtn.Text = "-"
-	minBtn.Parent = top
-	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 4)
-
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.Size = UDim2.fromOffset(28, 24)
-	closeBtn.Position = UDim2.new(1, -34, 0.5, -12)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	closeBtn.Font = Enum.Font.GothamBold
-	closeBtn.TextSize = 12
-	closeBtn.Text = "X"
-	closeBtn.Parent = top
-	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
-
-	local dragging, dragStart, startPos = false, nil, nil
-	top.InputBegan:Connect(function(input)
+local lockBtn = Instance.new("ImageButton")
+lockBtn.Size = UDim2.fromOffset(26, 26)
+lockBtn.Position = UDim2.new(1, -92, 0.5, -13)
+lockBtn.BackgroundColor3 = Theme.Card
+lockBtn.BorderSizePixel = 0
+lockBtn.Image = ICON_UNLOCK
+lockBtn.ImageColor3 = Theme.Text
+lockBtn.ScaleType = Enum.ScaleType.Fit
+lockBtn.ZIndex = 5
+lockBtn.Parent = topBar
+corner(lockBtn, 7)
+
+local minBtn = topButton("−", -62, Theme.Card)
+minBtn.TextSize = 16
+
+local closeBtn = topButton("×", -32, Color3.fromRGB(68, 34, 46), Color3.fromRGB(255, 140, 152))
+closeBtn.TextSize = 16
+
+-- SMOOTH DRAG
+do
+	local dragging = false
+	local dragStart, startPos
+	topBar.InputBegan:Connect(function(input)
+		if guiLocked then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
-			startPos = main.Position
+			startPos = mainFrame.Position
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - dragStart
-			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		if not dragging then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local d = input.Position - dragStart
+			mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
@@ -1243,528 +263,590 @@ local function buildMonoGUI()
 			dragging = false
 		end
 	end)
-
-	local body = Instance.new("Frame")
-	body.Size = UDim2.new(1, -16, 1, -48)
-	body.Position = UDim2.fromOffset(8, 42)
-	body.BackgroundTransparency = 1
-	body.Parent = main
-
-	local tabBar = Instance.new("Frame")
-	tabBar.Size = UDim2.new(1, 0, 0, 28)
-	tabBar.BackgroundTransparency = 1
-	tabBar.Parent = body
-
-	local tabLayout = Instance.new("UIListLayout")
-	tabLayout.FillDirection = Enum.FillDirection.Horizontal
-	tabLayout.Padding = UDim.new(0, 5)
-	tabLayout.Parent = tabBar
-
-	local pages = {}
-	local tabBtns = {}
-
-	local function makePage(name)
-		local sf = Instance.new("ScrollingFrame")
-		sf.Name = name
-		sf.Size = UDim2.new(1, 0, 1, -36)
-		sf.Position = UDim2.fromOffset(0, 36)
-		sf.BackgroundTransparency = 1
-		sf.ScrollBarThickness = 4
-		sf.ScrollBarImageColor3 = Color3.fromRGB(220, 220, 220)
-		sf.CanvasSize = UDim2.new(0, 0, 0, 0)
-		sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		sf.Visible = false
-		sf.Parent = body
-
-		local list = Instance.new("UIListLayout")
-		list.Padding = UDim.new(0, 6)
-		list.Parent = sf
-		return sf
-	end
-
-	local function selectTab(name)
-		for k, p in pairs(pages) do p.Visible = (k == name) end
-		for k, b in pairs(tabBtns) do
-			local active = (k == name)
-			b.BackgroundColor3 = active and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(24, 24, 24)
-			b.TextColor3 = active and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(235, 235, 235)
-		end
-	end
-
-	for _, name in ipairs({ "Main", "Move", "God", "NPC", "Map", "Place", "ESP", "Skin" }) do
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 60, 1, 0)
-		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
-		b.TextColor3 = Color3.fromRGB(235, 235, 235)
-		b.Font = Enum.Font.GothamBold
-		b.TextSize = 11
-		b.Text = name
-		b.Parent = tabBar
-		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-		tabBtns[name] = b
-		pages[name] = makePage(name)
-		b.MouseButton1Click:Connect(function() selectTab(name) end)
-	end
-
-	local refreshers = {}
-
-	local function addToggle(parent, label, key, cb)
-		local row = Instance.new("TextButton")
-		row.Size = UDim2.new(1, -6, 0, 34)
-		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-		row.Text = ""
-		row.Parent = parent
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-
-		local txt = Instance.new("TextLabel")
-		txt.Size = UDim2.new(1, -74, 1, 0)
-		txt.Position = UDim2.fromOffset(10, 0)
-		txt.BackgroundTransparency = 1
-		txt.Text = label
-		txt.TextColor3 = Color3.fromRGB(240, 240, 240)
-		txt.Font = Enum.Font.Gotham
-		txt.TextSize = 12
-		txt.TextXAlignment = Enum.TextXAlignment.Left
-		txt.Parent = row
-
-		local badge = Instance.new("TextLabel")
-		badge.Size = UDim2.fromOffset(52, 22)
-		badge.Position = UDim2.new(1, -60, 0.5, -11)
-		badge.Font = Enum.Font.GothamBold
-		badge.TextSize = 11
-		badge.Parent = row
-		Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
-
-		local function paint()
-			local state = Config[key]
-			badge.Text = state and "ON" or "OFF"
-			badge.BackgroundColor3 = state and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(38, 38, 38)
-			badge.TextColor3 = state and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(190, 190, 190)
-		end
-		paint()
-		table.insert(refreshers, paint)
-
-		row.MouseButton1Click:Connect(function()
-			Config[key] = not Config[key]
-			paint()
-			if cb then cb(Config[key]) end
-		end)
-	end
-
-	local function addNumberRow(parent, label, key, minVal, maxVal, step, cb)
-		local row = Instance.new("Frame")
-		row.Size = UDim2.new(1, -6, 0, 34)
-		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-		row.Parent = parent
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-
-		local txt = Instance.new("TextLabel")
-		txt.Size = UDim2.new(1, -125, 1, 0)
-		txt.Position = UDim2.fromOffset(10, 0)
-		txt.BackgroundTransparency = 1
-		txt.TextColor3 = Color3.fromRGB(240, 240, 240)
-		txt.Font = Enum.Font.Gotham
-		txt.TextSize = 12
-		txt.TextXAlignment = Enum.TextXAlignment.Left
-		txt.Parent = row
-
-		local function paint()
-			local val = Config[key]
-			if type(val) == "number" and step < 1 then
-				val = math.floor(val * 10 + 0.5) / 10
-			end
-			txt.Text = label .. ": " .. tostring(val)
-		end
-		paint()
-		table.insert(refreshers, paint)
-
-		local function makeStepBtn(sym, xOff, delta)
-			local btn = Instance.new("TextButton")
-			btn.Size = UDim2.fromOffset(52, 22)
-			btn.Position = UDim2.new(1, xOff, 0.5, -11)
-			btn.BackgroundColor3 = Color3.fromRGB(38, 38, 38)
-			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-			btn.Font = Enum.Font.GothamBold
-			btn.TextSize = 11
-			btn.Text = sym
-			btn.Parent = row
-			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
-			btn.MouseButton1Click:Connect(function()
-				local nextVal = math.clamp(Config[key] + delta, minVal, maxVal)
-				if step < 1 then nextVal = math.floor(nextVal * 10 + 0.5) / 10 end
-				Config[key] = nextVal
-				paint()
-				if cb then cb(Config[key]) end
-			end)
-		end
-		makeStepBtn("+" .. step, -58, step)
-		makeStepBtn("-" .. step, -114, -step)
-	end
-
-	-- Main
-	local modes = { "Auto", "Pickup", "Kill" }
-	local modeRow = Instance.new("TextButton")
-	modeRow.Size = UDim2.new(1, -6, 0, 34)
-	modeRow.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-	modeRow.TextColor3 = Color3.fromRGB(240, 240, 240)
-	modeRow.Font = Enum.Font.GothamBold
-	modeRow.TextSize = 12
-	modeRow.Parent = pages.Main
-	Instance.new("UICorner", modeRow).CornerRadius = UDim.new(0, 4)
-	local function paintMode() modeRow.Text = "Hitbox Mode: " .. Config.HitboxMode end
-	paintMode()
-	table.insert(refreshers, paintMode)
-	modeRow.MouseButton1Click:Connect(function()
-		local idx = 1
-		for i, m in ipairs(modes) do if m == Config.HitboxMode then idx = i break end end
-		Config.HitboxMode = modes[(idx % #modes) + 1]
-		paintMode()
-		syncHitbox()
-	end)
-
-	addToggle(pages.Main, "Instant PP", "InstantPP", function(v) setInstantPP(v) end)
-	addToggle(pages.Main, "Auto Present (TP + Return)", "AutoPresent", function(v) if v then task.spawn(runPresentCycle) end end)
-	addToggle(pages.Main, "Range Pickup", "RangePickup", function() syncHitbox() end)
-	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
-	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
-
-	-- Move
-	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
-	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 120, 4, function() applyMovementStats() end)
-	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
-	addNumberRow(pages.Move, "JumpPower", "JumpPower", 50, 220, 15, function() applyMovementStats() end)
-
-	local resetMoveBtn = Instance.new("TextButton")
-	resetMoveBtn.Size = UDim2.new(1, -6, 0, 34)
-	resetMoveBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-	resetMoveBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-	resetMoveBtn.Font = Enum.Font.GothamBold
-	resetMoveBtn.TextSize = 12
-	resetMoveBtn.Text = "RESET DEFAULT"
-	resetMoveBtn.Parent = pages.Move
-	Instance.new("UICorner", resetMoveBtn).CornerRadius = UDim.new(0, 4)
-	resetMoveBtn.MouseButton1Click:Connect(resetDefaults)
-
-	-- God
-	addToggle(pages.God, "God Mode (Client)", "GodMode", function() syncGodState(player.Character) end)
-	addToggle(pages.God, "Block Skills / Hitboxes", "BlockSkills", function() syncGodState(player.Character) end)
-
-	-- NPC
-	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
-	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
-
-	-- Map
-	local tpModes = { "Hop", "Instant", "Soft" }
-	local tpModeBtn = Instance.new("TextButton")
-	tpModeBtn.Size = UDim2.new(1, -6, 0, 32)
-	tpModeBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-	tpModeBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-	tpModeBtn.Font = Enum.Font.GothamBold
-	tpModeBtn.TextSize = 12
-	tpModeBtn.Parent = pages.Map
-	Instance.new("UICorner", tpModeBtn).CornerRadius = UDim.new(0, 4)
-	local function paintTpMode() tpModeBtn.Text = "Bypass Mode: " .. Config.TPMode end
-	paintTpMode()
-	table.insert(refreshers, paintTpMode)
-	tpModeBtn.MouseButton1Click:Connect(function()
-		local idx = 1
-		for i, m in ipairs(tpModes) do if m == Config.TPMode then idx = i break end end
-		Config.TPMode = tpModes[(idx % #tpModes) + 1]
-		paintTpMode()
-	end)
-
-	addToggle(pages.Map, "No-Ground TP (Air Grace)", "NoGroundTP")
-	addNumberRow(pages.Map, "Float Grace (x0.1s)", "TPFloatSec", 0.2, 1.5, 0.1)
-	addNumberRow(pages.Map, "Hop Step", "TPHopStep", 900, 2500, 250)
-
-	local mapStatus = Instance.new("TextLabel")
-	mapStatus.Size = UDim2.new(1, -6, 0, 22)
-	mapStatus.BackgroundTransparency = 1
-	mapStatus.TextColor3 = Color3.fromRGB(190, 190, 190)
-	mapStatus.Font = Enum.Font.Gotham
-	mapStatus.TextSize = 11
-	mapStatus.TextXAlignment = Enum.TextXAlignment.Left
-	mapStatus.Text = "Số map: " .. tostring(#SAVED_MAPS)
-	mapStatus.Parent = pages.Map
-
-	for _, m in ipairs(SAVED_MAPS) do
-		local row = Instance.new("Frame")
-		row.Size = UDim2.new(1, -6, 0, 36)
-		row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-		row.Parent = pages.Map
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-
-		local rowStroke = Instance.new("UIStroke")
-		rowStroke.Thickness = 1.2
-		rowStroke.Parent = row
-		local strokeGrad = Instance.new("UIGradient")
-		strokeGrad.Color = buildColorSequence(m.colors)
-		strokeGrad.Parent = rowStroke
-
-		local nameLbl = Instance.new("TextLabel")
-		nameLbl.Size = UDim2.new(1, -78, 1, 0)
-		nameLbl.Position = UDim2.fromOffset(10, 0)
-		nameLbl.BackgroundTransparency = 1
-		nameLbl.Text = m.name
-		nameLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-		nameLbl.Font = Enum.Font.GothamBold
-		nameLbl.TextSize = 12
-		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		nameLbl.Parent = row
-
-		local lblGrad = Instance.new("UIGradient")
-		lblGrad.Color = buildColorSequence(m.colors)
-		lblGrad.Parent = nameLbl
-
-		local tpBtn = Instance.new("TextButton")
-		tpBtn.Size = UDim2.fromOffset(60, 24)
-		tpBtn.Position = UDim2.new(1, -66, 0.5, -12)
-		tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-		tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-		tpBtn.Font = Enum.Font.GothamBold
-		tpBtn.TextSize = 11
-		tpBtn.Text = "TP"
-		tpBtn.Parent = row
-		Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
-
-		tpBtn.MouseButton1Click:Connect(function()
-			mapStatus.Text = "Bypass TP -> " .. m.name
-			task.spawn(teleportBypass, m.cframe * CFrame.new(0, 3, 0))
-		end)
-	end
-
-	-- Place
-	local placeInputRow = Instance.new("Frame")
-	placeInputRow.Size = UDim2.new(1, -6, 0, 34)
-	placeInputRow.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-	placeInputRow.LayoutOrder = -1
-	placeInputRow.Parent = pages.Place
-	Instance.new("UICorner", placeInputRow).CornerRadius = UDim.new(0, 4)
-
-	local placeBox = Instance.new("TextBox")
-	placeBox.Size = UDim2.new(1, -86, 1, -8)
-	placeBox.Position = UDim2.fromOffset(6, 4)
-	placeBox.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
-	placeBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-	placeBox.PlaceholderText = "Nhập PlaceId..."
-	placeBox.Text = ""
-	placeBox.Font = Enum.Font.Gotham
-	placeBox.TextSize = 11
-	placeBox.ClearTextOnFocus = false
-	placeBox.Parent = placeInputRow
-	Instance.new("UICorner", placeBox).CornerRadius = UDim.new(0, 4)
-
-	local manualTpBtn = Instance.new("TextButton")
-	manualTpBtn.Size = UDim2.fromOffset(72, 26)
-	manualTpBtn.Position = UDim2.new(1, -78, 0.5, -13)
-	manualTpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-	manualTpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-	manualTpBtn.Font = Enum.Font.GothamBold
-	manualTpBtn.TextSize = 11
-	manualTpBtn.Text = "TP ID"
-	manualTpBtn.Parent = placeInputRow
-	Instance.new("UICorner", manualTpBtn).CornerRadius = UDim.new(0, 4)
-
-	local scanPlaceBtn = Instance.new("TextButton")
-	scanPlaceBtn.Size = UDim2.new(1, -6, 0, 32)
-	scanPlaceBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-	scanPlaceBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-	scanPlaceBtn.Font = Enum.Font.GothamBold
-	scanPlaceBtn.TextSize = 12
-	scanPlaceBtn.Text = "LOAD PLACES"
-	scanPlaceBtn.LayoutOrder = 0
-	scanPlaceBtn.Parent = pages.Place
-	Instance.new("UICorner", scanPlaceBtn).CornerRadius = UDim.new(0, 4)
-
-	local placeStatus = Instance.new("TextLabel")
-	placeStatus.Size = UDim2.new(1, -6, 0, 22)
-	placeStatus.BackgroundTransparency = 1
-	placeStatus.TextColor3 = Color3.fromRGB(190, 190, 190)
-	placeStatus.Font = Enum.Font.Gotham
-	placeStatus.TextSize = 11
-	placeStatus.TextXAlignment = Enum.TextXAlignment.Left
-	placeStatus.Text = "Đang tải danh sách place..."
-	placeStatus.LayoutOrder = 1
-	placeStatus.Parent = pages.Place
-
-	manualTpBtn.MouseButton1Click:Connect(function()
-		teleportToPlace(placeBox.Text, placeStatus)
-	end)
-
-	local function refreshPlaces()
-		for _, child in ipairs(pages.Place:GetChildren()) do
-			if child:IsA("Frame") and child.Name == "PlaceRow" then child:Destroy() end
-		end
-		local places = fetchGamePlaces()
-		placeStatus.Text = "Số place: " .. tostring(#places)
-		for i, p in ipairs(places) do
-			local row = Instance.new("Frame")
-			row.Name = "PlaceRow"
-			row.Size = UDim2.new(1, -6, 0, 36)
-			row.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-			row.LayoutOrder = i + 1
-			row.Parent = pages.Place
-			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
-
-			local nameLbl = Instance.new("TextLabel")
-			nameLbl.Size = UDim2.new(1, -76, 1, 0)
-			nameLbl.Position = UDim2.fromOffset(10, 0)
-			nameLbl.BackgroundTransparency = 1
-			nameLbl.Text = string.format("%s (%d)", p.name, p.placeId)
-			nameLbl.TextColor3 = Color3.fromRGB(240, 240, 240)
-			nameLbl.Font = Enum.Font.Gotham
-			nameLbl.TextSize = 11
-			nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-			nameLbl.Parent = row
-
-			local tpBtn = Instance.new("TextButton")
-			tpBtn.Size = UDim2.fromOffset(60, 24)
-			tpBtn.Position = UDim2.new(1, -66, 0.5, -12)
-			tpBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
-			tpBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
-			tpBtn.Font = Enum.Font.GothamBold
-			tpBtn.TextSize = 11
-			tpBtn.Text = "TP"
-			tpBtn.Parent = row
-			Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
-
-			tpBtn.MouseButton1Click:Connect(function()
-				teleportToPlace(p.placeId, placeStatus)
-			end)
-		end
-	end
-
-	scanPlaceBtn.MouseButton1Click:Connect(refreshPlaces)
-	task.defer(refreshPlaces)
-
-	-- ESP Item Drop
-	addToggle(pages.ESP, "ESP Item Drop", "ItemESP", function() updateItemESP() end)
-	addToggle(pages.ESP, "Effect chữ qua lại", "TextPingPong", function() updateItemESP() end)
-	addNumberRow(pages.ESP, "Text Size", "ESPTextSize", 9, 24, 2, function() updateItemESP() end)
-	addNumberRow(pages.ESP, "Max Dist", "ESPMaxDist", 100, 2500, 150, function() updateItemESP() end)
-
-	local gradBtn = Instance.new("TextButton")
-	gradBtn.Size = UDim2.new(1, -6, 0, 34)
-	gradBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-	gradBtn.TextColor3 = Color3.fromRGB(240, 240, 240)
-	gradBtn.Font = Enum.Font.GothamBold
-	gradBtn.TextSize = 12
-	gradBtn.Parent = pages.ESP
-	Instance.new("UICorner", gradBtn).CornerRadius = UDim.new(0, 4)
-	local function paintGrad()
-		local p = GRADIENT_PRESETS[Config.ESPGradientIdx] or GRADIENT_PRESETS[1]
-		gradBtn.Text = "Gradient: " .. p.name
-	end
-	paintGrad()
-	table.insert(refreshers, paintGrad)
-	gradBtn.MouseButton1Click:Connect(function()
-		Config.ESPGradientIdx = (Config.ESPGradientIdx % #GRADIENT_PRESETS) + 1
-		paintGrad()
-		updateItemESP()
-	end)
-
-	-- Skin
-	addToggle(pages.Skin, "Virtual Skin (== 70 HP)", "VirtualSkin", function(v)
-		if v then
-			if player.Character then task.spawn(applyFullSkin, player.Character) end
-		else
-			activeGen = activeGen + 1
-			clearConns()
-			cleanupVirtualSkin(player.Character)
-		end
-	end)
-
-	uiRefreshFn = function()
-		for _, fn in ipairs(refreshers) do fn() end
-	end
-
-	local minimized = false
-	minBtn.MouseButton1Click:Connect(function()
-		minimized = not minimized
-		body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(540, 355)
-		minBtn.Text = minimized and "+" or "-"
-	end)
-	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
-
-	selectTab("Main")
 end
 
-buildMonoGUI()
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -24, 0, 1)
+divider.Position = UDim2.new(0, 12, 0, TOP_H)
+divider.BackgroundColor3 = Theme.Border
+divider.BorderSizePixel = 0
+divider.ZIndex = 4
+divider.Parent = mainFrame
 
-Workspace.DescendantAdded:Connect(function(obj)
-	if Config.InstantPP and obj:IsA("ProximityPrompt") then
-		SavedPP[obj] = obj.HoldDuration
-		obj.HoldDuration = 0
+-- CONTENT CONTAINER
+local contentFrame = Instance.new("Frame")
+contentFrame.Name = "Content"
+contentFrame.Size = UDim2.new(1, -20, 1, -(TOP_H + 14))
+contentFrame.Position = UDim2.fromOffset(10, TOP_H + 7)
+contentFrame.BackgroundColor3 = Theme.Surface
+contentFrame.BorderSizePixel = 0
+contentFrame.ClipsDescendants = true
+contentFrame.ZIndex = 3
+contentFrame.Parent = mainFrame
+corner(contentFrame, 11)
+local contentStroke = stroke(contentFrame, Theme.Border, 1)
+
+-- KEY SCREEN
+local keyScreen = Instance.new("Frame")
+keyScreen.Size = UDim2.fromScale(1, 1)
+keyScreen.BackgroundTransparency = 1
+keyScreen.ZIndex = 4
+keyScreen.Parent = contentFrame
+
+local keyTitle = makeLabel(keyScreen, "Undertale Evolutions", 17, Theme.Text, Enum.Font.GothamBold)
+keyTitle.Size = UDim2.new(1, -24, 0, 26)
+keyTitle.Position = UDim2.fromOffset(12, 16)
+
+local keyDesc = makeLabel(keyScreen, "Enter access key to unlock", 10, Theme.Muted)
+keyDesc.Size = UDim2.new(1, -24, 0, 18)
+keyDesc.Position = UDim2.fromOffset(12, 40)
+
+local keyBarBox = Instance.new("TextBox")
+keyBarBox.Size = UDim2.new(1, -32, 0, 36)
+keyBarBox.Position = UDim2.new(0, 16, 1, -50)
+keyBarBox.BackgroundColor3 = Theme.Card
+keyBarBox.BorderSizePixel = 0
+keyBarBox.Text = ""
+keyBarBox.PlaceholderText = "Key: true"
+keyBarBox.PlaceholderColor3 = Theme.Muted
+keyBarBox.TextColor3 = Theme.Text
+keyBarBox.Font = Enum.Font.GothamMedium
+keyBarBox.TextSize = 12
+keyBarBox.ClearTextOnFocus = false
+keyBarBox.ZIndex = 6
+keyBarBox.Parent = keyScreen
+corner(keyBarBox, 8)
+local keyBarStroke = stroke(keyBarBox, Theme.Border, 1)
+
+-- MAIN HUB
+local mainHub = Instance.new("Frame")
+mainHub.Size = UDim2.fromScale(1, 1)
+mainHub.BackgroundTransparency = 1
+mainHub.Visible = false
+mainHub.ZIndex = 4
+mainHub.Parent = contentFrame
+
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 132, 1, -16)
+sidebar.Position = UDim2.fromOffset(8, 8)
+sidebar.BackgroundColor3 = Theme.Card
+sidebar.BorderSizePixel = 0
+sidebar.ZIndex = 5
+sidebar.Parent = mainHub
+corner(sidebar, 10)
+stroke(sidebar, Theme.Border, 1)
+
+local navTitle = makeLabel(sidebar, "NAVIGATION", 9, Theme.Muted, Enum.Font.GothamBold)
+navTitle.Size = UDim2.new(1, -18, 0, 20)
+navTitle.Position = UDim2.fromOffset(10, 8)
+navTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local pageArea = Instance.new("Frame")
+pageArea.Size = UDim2.new(1, -156, 1, -16)
+pageArea.Position = UDim2.fromOffset(148, 8)
+pageArea.BackgroundColor3 = Theme.Surface
+pageArea.BorderSizePixel = 0
+pageArea.ClipsDescendants = true
+pageArea.ZIndex = 5
+pageArea.Parent = mainHub
+corner(pageArea, 10)
+stroke(pageArea, Theme.Border, 1)
+
+local function createTab(name, icon, y)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -12, 0, 36)
+	btn.Position = UDim2.fromOffset(6, y)
+	btn.BackgroundColor3 = Theme.Card
+	btn.BorderSizePixel = 0
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.ZIndex = 6
+	btn.Parent = sidebar
+	corner(btn, 8)
+
+	local indicator = Instance.new("Frame")
+	indicator.Size = UDim2.fromOffset(3, 18)
+	indicator.Position = UDim2.fromOffset(0, 9)
+	indicator.BackgroundColor3 = Theme.Accent
+	indicator.BorderSizePixel = 0
+	indicator.Visible = false
+	indicator.ZIndex = 7
+	indicator.Parent = btn
+	corner(indicator, 3)
+
+	local image = Instance.new("ImageLabel")
+	image.Size = UDim2.fromOffset(16, 16)
+	image.Position = UDim2.fromOffset(10, 10)
+	image.BackgroundTransparency = 1
+	image.Image = icon
+	image.ImageColor3 = Theme.Muted
+	image.ZIndex = 7
+	image.Parent = btn
+
+	local label = makeLabel(btn, name, 11, Theme.Muted, Enum.Font.GothamSemibold)
+	label.Size = UDim2.new(1, -36, 1, 0)
+	label.Position = UDim2.fromOffset(33, 0)
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.ZIndex = 7
+
+	return btn, indicator, image, label
+end
+
+local homeTabBtn, homeIndicator, homeIcon, homeText = createTab("Home", ICON_HOME, 36)
+local settingTabBtn, settingIndicator, settingIcon, settingText = createTab("Setting", ICON_SETTING, 78)
+
+-- HOME PAGE
+local homePage = Instance.new("Frame")
+homePage.Size = UDim2.new(1, -16, 1, -16)
+homePage.Position = UDim2.fromOffset(8, 8)
+homePage.BackgroundTransparency = 1
+homePage.ZIndex = 6
+homePage.Parent = pageArea
+
+local homeHeading = makeLabel(homePage, "Dashboard", 17, Theme.Text, Enum.Font.GothamBold)
+homeHeading.Size = UDim2.new(1, -8, 0, 26)
+homeHeading.Position = UDim2.fromOffset(4, 2)
+homeHeading.TextXAlignment = Enum.TextXAlignment.Left
+
+local homeSubtitle = makeLabel(homePage, "Clean midnight interface ready.", 10, Theme.Muted)
+homeSubtitle.Size = UDim2.new(1, -8, 0, 18)
+homeSubtitle.Position = UDim2.fromOffset(4, 26)
+homeSubtitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local welcomeCard = Instance.new("Frame")
+welcomeCard.Size = UDim2.new(1, -8, 0, 118)
+welcomeCard.Position = UDim2.fromOffset(4, 56)
+welcomeCard.BackgroundColor3 = Theme.Card
+welcomeCard.BorderSizePixel = 0
+welcomeCard.ZIndex = 7
+welcomeCard.Parent = homePage
+corner(welcomeCard, 10)
+stroke(welcomeCard, Theme.Border, 1)
+
+local welcomeIcon = Instance.new("ImageLabel")
+welcomeIcon.Size = UDim2.fromOffset(42, 42)
+welcomeIcon.Position = UDim2.fromOffset(14, 14)
+welcomeIcon.BackgroundColor3 = Theme.Surface
+welcomeIcon.BorderSizePixel = 0
+welcomeIcon.Image = TITLE_ICON
+welcomeIcon.ScaleType = Enum.ScaleType.Crop
+welcomeIcon.ZIndex = 8
+welcomeIcon.Parent = welcomeCard
+corner(welcomeIcon, 8)
+stroke(welcomeIcon, Theme.Border, 1)
+
+local welcomeTitle = makeLabel(welcomeCard, "Undertale Evolutions", 14, Theme.Accent, Enum.Font.GothamBold)
+welcomeTitle.Size = UDim2.new(1, -74, 0, 24)
+welcomeTitle.Position = UDim2.fromOffset(66, 15)
+welcomeTitle.TextXAlignment = Enum.TextXAlignment.Left
+welcomeTitle.ZIndex = 8
+
+local welcomeDesc = makeLabel(welcomeCard, "Switch to Setting to customize theme & gradients.", 10, Theme.Muted)
+welcomeDesc.Size = UDim2.new(1, -74, 0, 20)
+welcomeDesc.Position = UDim2.fromOffset(66, 38)
+welcomeDesc.TextXAlignment = Enum.TextXAlignment.Left
+welcomeDesc.TextWrapped = true
+welcomeDesc.ZIndex = 8
+
+-- SETTINGS PAGE
+local settingPage = Instance.new("ScrollingFrame")
+settingPage.Size = UDim2.new(1, -16, 1, -16)
+settingPage.Position = UDim2.fromOffset(8, 8)
+settingPage.BackgroundTransparency = 1
+settingPage.BorderSizePixel = 0
+settingPage.ScrollBarThickness = 3
+settingPage.ScrollBarImageColor3 = Theme.Accent
+settingPage.CanvasSize = UDim2.new(0, 0, 0, 0)
+settingPage.AutomaticCanvasSize = Enum.AutomaticSize.Y
+settingPage.Visible = false
+settingPage.ZIndex = 6
+settingPage.Parent = pageArea
+
+local settingLayout = Instance.new("UIListLayout")
+settingLayout.Padding = UDim.new(0, 10)
+settingLayout.SortOrder = Enum.SortOrder.LayoutOrder
+settingLayout.Parent = settingPage
+
+local function createCard(height, order)
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, -6, 0, height)
+	card.BackgroundColor3 = Theme.Card
+	card.BorderSizePixel = 0
+	card.LayoutOrder = order
+	card.ZIndex = 7
+	card.Parent = settingPage
+	corner(card, 10)
+	stroke(card, Theme.Border, 1)
+	return card
+end
+
+local function cardTitle(parent, text, subText)
+	local t = makeLabel(parent, text, 12, Theme.Text, Enum.Font.GothamBold)
+	t.Size = UDim2.new(1, -18, 0, 18)
+	t.Position = UDim2.fromOffset(12, 8)
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.ZIndex = 8
+
+	if subText then
+		local sub = makeLabel(parent, subText, 9, Theme.Muted)
+		sub.Size = UDim2.new(1, -18, 0, 14)
+		sub.Position = UDim2.fromOffset(12, 26)
+		sub.TextXAlignment = Enum.TextXAlignment.Left
+		sub.ZIndex = 8
+	end
+end
+
+-- APPEARANCE CARD
+local colorCard = createCard(96, 1)
+cardTitle(colorCard, "Appearance", "Presets or #HEX / R,G,B")
+
+local colorPresets = {
+	Color3.fromRGB(14, 17, 25),
+	Color3.fromRGB(24, 23, 38),
+	Color3.fromRGB(16, 30, 38),
+	Color3.fromRGB(34, 22, 28),
+	Color3.fromRGB(28, 31, 42),
+}
+
+local swatchHolder = Instance.new("Frame")
+swatchHolder.Size = UDim2.new(0, 156, 0, 26)
+swatchHolder.Position = UDim2.fromOffset(12, 54)
+swatchHolder.BackgroundTransparency = 1
+swatchHolder.ZIndex = 8
+swatchHolder.Parent = colorCard
+
+local swatchLayout = Instance.new("UIListLayout")
+swatchLayout.FillDirection = Enum.FillDirection.Horizontal
+swatchLayout.Padding = UDim.new(0, 7)
+swatchLayout.Parent = swatchHolder
+
+local customColorBox = Instance.new("TextBox")
+customColorBox.Size = UDim2.new(0, 122, 0, 26)
+customColorBox.Position = UDim2.new(1, -134, 0, 54)
+customColorBox.BackgroundColor3 = Theme.Background
+customColorBox.BorderSizePixel = 0
+customColorBox.Text = ""
+customColorBox.PlaceholderText = "#HEX / R,G,B"
+customColorBox.PlaceholderColor3 = Theme.Muted
+customColorBox.TextColor3 = Theme.Text
+customColorBox.Font = Enum.Font.Gotham
+customColorBox.TextSize = 10
+customColorBox.ClearTextOnFocus = false
+customColorBox.ZIndex = 9
+customColorBox.Parent = colorCard
+corner(customColorBox, 7)
+stroke(customColorBox, Theme.Border, 1)
+
+local function applyCustomGuiColor(col)
+	Theme.Background = col
+	Theme.Surface = mix(col, Color3.fromRGB(255, 255, 255), 0.055)
+	Theme.Card = mix(col, Color3.fromRGB(255, 255, 255), 0.095)
+	Theme.TopBar = mix(col, Color3.fromRGB(0, 0, 0), 0.12)
+	Theme.Border = mix(col, Color3.fromRGB(145, 165, 205), 0.24)
+
+	local function setBg(obj, c) tween(obj, 0.22, { BackgroundColor3 = c }) end
+	setBg(mainFrame, Theme.Background)
+	setBg(contentFrame, Theme.Surface)
+	setBg(topBar, Theme.TopBar)
+	setBg(topFix, Theme.TopBar)
+	setBg(sidebar, Theme.Card)
+	setBg(pageArea, Theme.Surface)
+	setBg(colorCard, Theme.Card)
+	setBg(welcomeCard, Theme.Card)
+	setBg(customColorBox, Theme.Background)
+
+	mainStroke.Color = Theme.Border
+	contentStroke.Color = Theme.Border
+	for _, obj in ipairs({ sidebar, pageArea, colorCard, welcomeCard, titleIcon, welcomeIcon }) do
+		local s = obj:FindFirstChildOfClass("UIStroke")
+		if s then s.Color = Theme.Border end
+	end
+	settingPage.ScrollBarImageColor3 = Theme.Accent
+end
+
+local function parseColorInput(str)
+	local clean = str:gsub("%s", "")
+	if clean:sub(1, 1) == "#" and #clean == 7 then
+		local r = tonumber(clean:sub(2, 3), 16)
+		local g = tonumber(clean:sub(4, 5), 16)
+		local b = tonumber(clean:sub(6, 7), 16)
+		if r and g and b then return Color3.fromRGB(r, g, b) end
+	end
+	local r, g, b = clean:match("^(%d+),(%d+),(%d+)$")
+	if r and g and b then
+		return Color3.fromRGB(
+			math.clamp(tonumber(r), 0, 255),
+			math.clamp(tonumber(g), 0, 255),
+			math.clamp(tonumber(b), 0, 255)
+		)
+	end
+end
+
+for _, col in ipairs(colorPresets) do
+	local sw = Instance.new("TextButton")
+	sw.Size = UDim2.fromOffset(24, 24)
+	sw.BackgroundColor3 = col
+	sw.BorderSizePixel = 0
+	sw.Text = ""
+	sw.ZIndex = 9
+	sw.Parent = swatchHolder
+	corner(sw, 7)
+	stroke(sw, Theme.Border, 1)
+	sw.MouseButton1Click:Connect(function()
+		playClickSound()
+		pulseButton(sw)
+		applyCustomGuiColor(col)
+	end)
+end
+
+customColorBox.FocusLost:Connect(function()
+	local col = parseColorInput(customColorBox.Text)
+	if col then
+		applyCustomGuiColor(col)
+		customColorBox.Text = ""
+		customColorBox.PlaceholderText = "#HEX / R,G,B"
+	else
+		customColorBox.Text = ""
+		customColorBox.PlaceholderText = "Invalid color"
 	end
 end)
 
-task.spawn(function()
-	while task.wait(2.5) do
-		if Config.AutoPresent and not Busy then runPresentCycle() end
+-- GRADIENT CARD
+local gradCard = createCard(96, 2)
+cardTitle(gradCard, "Gradient Effects", "Subtle finish across the window")
+
+local gradToggleBtn = makeButton(gradCard, "OFF", UDim2.fromOffset(52, 24))
+gradToggleBtn.Position = UDim2.new(1, -64, 0, 10)
+gradToggleBtn.ZIndex = 9
+
+local gradientPresets = {
+	{ name = "Silver", seq = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(145, 165, 210)) },
+	{ name = "Aurora", seq = ColorSequence.new(Color3.fromRGB(120, 200, 255), Color3.fromRGB(200, 145, 255)) },
+	{ name = "Sunset", seq = ColorSequence.new(Color3.fromRGB(255, 185, 155), Color3.fromRGB(210, 135, 195)) },
+}
+
+local presetRow = Instance.new("Frame")
+presetRow.Size = UDim2.new(1, -24, 0, 26)
+presetRow.Position = UDim2.fromOffset(12, 56)
+presetRow.BackgroundTransparency = 1
+presetRow.ZIndex = 8
+presetRow.Parent = gradCard
+
+local presetLayout = Instance.new("UIListLayout")
+presetLayout.FillDirection = Enum.FillDirection.Horizontal
+presetLayout.Padding = UDim.new(0, 7)
+presetLayout.Parent = presetRow
+
+local function setGradient(enabled)
+	gradEnabled = enabled
+	guiGradient.Enabled = enabled
+	gradToggleBtn.Text = enabled and "ON" or "OFF"
+	tween(gradToggleBtn, 0.18, { BackgroundColor3 = enabled and Theme.AccentDark or Theme.Card })
+end
+
+gradToggleBtn.MouseButton1Click:Connect(function()
+	playClickSound()
+	pulseButton(gradToggleBtn)
+	setGradient(not gradEnabled)
+end)
+
+for _, preset in ipairs(gradientPresets) do
+	local btn = makeButton(presetRow, preset.name, UDim2.fromOffset(88, 25))
+	btn.ZIndex = 9
+	btn.MouseButton1Click:Connect(function()
+		playClickSound()
+		pulseButton(btn)
+		guiGradient.Color = preset.seq
+		setGradient(true)
+	end)
+end
+
+-- RESET CARD
+local resetCard = createCard(64, 3)
+cardTitle(resetCard, "Reset Appearance", "Restore midnight defaults")
+
+local resetBtn = makeButton(resetCard, "Reset Theme", UDim2.fromOffset(104, 28))
+resetBtn.Position = UDim2.new(1, -116, 0.5, -14)
+resetBtn.BackgroundColor3 = Theme.AccentDark
+resetBtn.ZIndex = 9
+
+resetBtn.MouseButton1Click:Connect(function()
+	playClickSound()
+	pulseButton(resetBtn)
+	applyCustomGuiColor(Color3.fromRGB(14, 17, 25))
+	guiGradient.Color = gradientPresets[1].seq
+	setGradient(false)
+end)
+
+-- TAB SYSTEM
+local function setTab(target)
+	local isHome = target == "Home"
+	homePage.Visible = isHome
+	settingPage.Visible = not isHome
+	homeIndicator.Visible = isHome
+	settingIndicator.Visible = not isHome
+
+	tween(homeTabBtn, 0.18, { BackgroundColor3 = isHome and Theme.AccentDark or Theme.Card })
+	tween(settingTabBtn, 0.18, { BackgroundColor3 = not isHome and Theme.AccentDark or Theme.Card })
+
+	homeText.TextColor3 = isHome and Theme.Text or Theme.Muted
+	settingText.TextColor3 = not isHome and Theme.Text or Theme.Muted
+	homeIcon.ImageColor3 = isHome and Theme.Accent or Theme.Muted
+	settingIcon.ImageColor3 = not isHome and Theme.Accent or Theme.Muted
+	playClickSound()
+end
+
+homeTabBtn.MouseButton1Click:Connect(function() pulseButton(homeTabBtn); setTab("Home") end)
+settingTabBtn.MouseButton1Click:Connect(function() pulseButton(settingTabBtn); setTab("Setting") end)
+
+-- APPEAR / UNLOCK
+local function playAppearEffect()
+	rootScale.Scale = 0.88
+	tween(rootScale, 0.28, { Scale = 1 })
+end
+
+local function unlockMainGui()
+	if isUnlocked then return end
+	isUnlocked = true
+	keyScreen.Visible = false
+	mainHub.Visible = true
+	mainFrame.Size = UDim2.fromOffset(MAIN_W, MAIN_H)
+	contentFrame.Visible = true
+	setTab("Home")
+	playAppearEffect()
+end
+
+keyBarBox.FocusLost:Connect(function()
+	if keyBarBox.Text == REQUIRED_KEY then
+		keyBarStroke.Color = Theme.Success
+		unlockMainGui()
+	else
+		keyBarStroke.Color = Theme.Danger
 	end
 end)
 
-task.spawn(function()
-	while task.wait(0.25) do
-		stepRangePickup()
-		stepKillNPC()
-		applyMovementStats()
-	end
+-- LOCK / MINIMIZE / CLOSE
+lockBtn.MouseButton1Click:Connect(function()
+	playClickSound()
+	pulseButton(lockBtn)
+	guiLocked = not guiLocked
+	lockBtn.Image = guiLocked and ICON_LOCK or ICON_UNLOCK
+	lockBtn.BackgroundColor3 = guiLocked and Color3.fromRGB(80, 65, 42) or Theme.Card
 end)
 
-RunService.RenderStepped:Connect(function()
-	local t = os.clock()
-	if titleLabelRef and titleGradRef then
-		if Config.TextPingPong then
-			local wave = math.sin(t * 2.5)
-			titleLabelRef.Position = UDim2.fromOffset(wave * 14, 0)
-			titleGradRef.Offset = Vector2.new(wave * 0.45, 0)
-		else
-			titleLabelRef.Position = UDim2.fromOffset(0, 0)
-			titleGradRef.Offset = Vector2.new(0, 0)
+local function applyMinimizeState()
+	local w = isUnlocked and MAIN_W or KEY_W
+	local h = isUnlocked and MAIN_H or KEY_H
+	if minimized then
+		contentFrame.Visible = false
+		divider.Visible = false
+		topFix.Visible = false
+		tween(mainFrame, 0.2, { Size = UDim2.fromOffset(w, TOP_H) })
+	else
+		contentFrame.Visible = true
+		divider.Visible = true
+		topFix.Visible = true
+		tween(mainFrame, 0.2, { Size = UDim2.fromOffset(w, h) })
+	end
+end
+
+minBtn.MouseButton1Click:Connect(function()
+	playClickSound()
+	pulseButton(minBtn)
+	minimized = not minimized
+	applyMinimizeState()
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	playClickSound()
+	pulseButton(closeBtn)
+	tween(rootScale, 0.15, { Scale = 0.85 })
+	task.delay(0.16, function()
+		if screenGui then screenGui:Destroy() end
+	end)
+end)
+
+-- FLOATING SPRITES
+local imgSize = 52
+local jumpHeight = 16
+local riseDuration = 0.11
+local fallDuration = 0.50
+
+local function makeSprite(assetId)
+	local b = Instance.new("ImageButton")
+	b.Size = UDim2.fromOffset(imgSize, imgSize)
+	b.BackgroundTransparency = 1
+	b.BorderSizePixel = 0
+	b.Image = assetId
+	b.ScaleType = Enum.ScaleType.Fit
+	b.AutoButtonColor = false
+	b.ZIndex = 10
+	b.Parent = screenGui
+	return b
+end
+
+local imgBtn1 = makeSprite("rbxassetid://70844413352953")
+local imgBtn2 = makeSprite("rbxassetid://131733394534816")
+
+local function createMotionState()
+	return { offset = 0, phase = "idle", timer = 0, startOffset = 0 }
+end
+
+local state1, state2 = createMotionState(), createMotionState()
+
+local function triggerJump(st)
+	st.phase = "rising"
+	st.timer = 0
+	st.startOffset = st.offset
+end
+
+local function stepMotion(st, dt)
+	if st.phase == "rising" then
+		st.timer += dt
+		local a = math.clamp(st.timer / riseDuration, 0, 1)
+		local eased = 1 - (1 - a) ^ 2
+		st.offset = st.startOffset + (jumpHeight - st.startOffset) * eased
+		if a >= 1 then
+			st.offset = jumpHeight
+			st.phase = "falling"
+			st.timer = 0
+			st.startOffset = jumpHeight
+		end
+	elseif st.phase == "falling" then
+		st.timer += dt
+		local a = math.clamp(st.timer / fallDuration, 0, 1)
+		local eased = a * a * (3 - 2 * a)
+		st.offset = st.startOffset * (1 - eased)
+		if a >= 1 then
+			st.offset = 0
+			st.phase = "idle"
+			st.timer = 0
 		end
 	end
+end
 
-	local folder = Workspace:FindFirstChild("VirtualSkin_" .. player.Name)
-	if folder then
-		for _, p in ipairs(folder:GetDescendants()) do
-			if p:IsA("BasePart") then
-				pcall(function() p.LocalTransparencyModifier = 0 end)
-			end
-		end
+imgBtn1.MouseButton1Click:Connect(function() triggerJump(state1) end)
+imgBtn2.MouseButton1Click:Connect(function() triggerJump(state2) end)
+
+local renderConn
+renderConn = RunService.RenderStepped:Connect(function(dt)
+	if not screenGui.Parent then
+		renderConn:Disconnect()
+		return
 	end
-	updateItemESP(t)
+	stepMotion(state1, dt)
+	stepMotion(state2, dt)
+	if minimized then
+		imgBtn1.Visible = false
+		imgBtn2.Visible = false
+		return
+	end
+	imgBtn1.Visible = true
+	imgBtn2.Visible = true
+	local pos = mainFrame.AbsolutePosition
+	local baseY = pos.Y + (not isUnlocked and (TOP_H + (KEY_H - TOP_H - 8) - (36 + 14 + imgSize)) or -imgSize)
+	imgBtn1.Position = UDim2.fromOffset(pos.X + 20, math.floor(baseY - state1.offset + 0.5))
+	imgBtn2.Position = UDim2.fromOffset(pos.X + 76, math.floor(baseY - state2.offset + 0.5))
 end)
 
-RunService.Heartbeat:Connect(function()
-	syncHitbox()
-
-	if Config.GodMode and not godSyncing and not godDebounce then
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum and hum.Health > 0 and (hum.MaxHealth ~= GOD_MAX_HP or hum.Health < GOD_MAX_HP) then
-			godSyncing = true
-			clampHumGod(hum)
-			godSyncing = false
-		end
-	end
-
-	if Config.NoGroundTP and not TpBusy and FloatAnchorY and os.clock() < FloatUntil then
-		local root = getRoot()
-		if root then
-			local v = root.AssemblyLinearVelocity
-			if v.Y < 0 then
-				pcall(function()
-					root.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z)
-					if root.Position.Y < FloatAnchorY - 0.8 then
-						root.CFrame = CFrame.new(root.Position.X, FloatAnchorY, root.Position.Z) * root.CFrame.Rotation
-					end
-				end)
-			end
-		end
-	elseif os.clock() >= FloatUntil then
-		FloatAnchorY = nil
-	end
-end)
+playAppearEffect()
