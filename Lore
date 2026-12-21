@@ -48,6 +48,7 @@ local DEFAULTS = {
 	KillNPC = false,
 	KillRange = 60,
 	VirtualSkin = true,
+	Noclip = false,
 	SpeedWalkLoop = false,
 	WalkSpeed = 24,
 	JumpBoost = false,
@@ -72,6 +73,10 @@ local DEFAULTS = {
 	TPHotkeyEnabled = true,
 	TPHotkeyCode = "T",
 	SelectedMapIdx = 1,
+	SkillCycleEnabled = true,
+	SkillHotkeyCode = "R",
+	SkillCDFallbackSec = 3.5,
+	SkillAutoEquip = false,
 	GodGuard = true,
 	BlockSkills = false,
 	StripSmoke = false,
@@ -81,6 +86,13 @@ local DEFAULTS = {
 
 local Config = {}
 for k, v in pairs(DEFAULTS) do Config[k] = v end
+
+local SkillSlotsEnabled = {
+	[1] = true,  [2] = true,  [3] = true,  [4] = true,  [5] = false,
+	[6] = false, [7] = false, [8] = false, [9] = false, [10] = false,
+}
+local SkillLastUsed = {}
+local SkillCursor = 0
 
 local OUTFIT = {
 	DisplayName = "TRUE",
@@ -114,6 +126,7 @@ local PlaceTpBusy = false
 local FloatUntil = 0
 local FloatAnchorY = nil
 local SavedPartCollide = {}
+local NoclipSavedCollide = {}
 local tpGen = 0
 
 local airBV = nil
@@ -129,7 +142,8 @@ local guardConns = {}
 local lastGuardHp = nil
 local uiRefreshFn = nil
 local mapSelectRefreshFn = nil
-local waitingKeybind = false
+local skillUiRefreshFn = nil
+local waitingKeybind = nil -- nil | "TP" | "SKILL"
 
 local espFolder = nil
 local espEntries = {}
@@ -546,6 +560,7 @@ if player.Character then
 end
 player.CharacterAdded:Connect(function(char)
 	airAnchorY = nil
+	table.clear(NoclipSavedCollide)
 	clearConns()
 	cleanupVirtualSkin(char)
 	task.defer(applyFullSkin, char)
@@ -555,6 +570,135 @@ end)
 local function getRoot()
 	local char = LocalPlayer.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- Noclip helper
+local function restoreNoclip()
+	for part, oldVal in pairs(NoclipSavedCollide) do
+		if part and part.Parent then pcall(function() part.CanCollide = oldVal end) end
+		NoclipSavedCollide[part] = nil
+	end
+end
+
+local function stepNoclip()
+	if TpBusy then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	if not Config.Noclip then
+		if next(NoclipSavedCollide) ~= nil then restoreNoclip() end
+		return
+	end
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			if NoclipSavedCollide[p] == nil then NoclipSavedCollide[p] = p.CanCollide end
+			if p.CanCollide then p.CanCollide = false end
+		end
+	end
+end
+
+-- Quick Skill Switcher (Slot 1-10 + Cooldown check)
+local function getOrderedTools()
+	local tools = {}
+	local char = LocalPlayer.Character
+	local bp = player:FindFirstChildOfClass("Backpack")
+	if char then
+		for _, t in ipairs(char:GetChildren()) do if t:IsA("Tool") then table.insert(tools, t) end end
+	end
+	if bp then
+		for _, t in ipairs(bp:GetChildren()) do if t:IsA("Tool") then table.insert(tools, t) end end
+	end
+	table.sort(tools, function(a, b)
+		local sa = tonumber(string.match(a.Name, "%d+")) or 999
+		local sb = tonumber(string.match(b.Name, "%d+")) or 999
+		if sa ~= sb then return sa < sb end
+		return a.Name < b.Name
+	end)
+	return tools
+end
+
+local function getToolForSlot(slot)
+	local tools = getOrderedTools()
+	if #tools == 0 then return nil end
+	local prefix = tostring(slot)
+	for _, t in ipairs(tools) do
+		local low = string.lower(t.Name)
+		if low == prefix or string.sub(low, 1, #prefix + 1) == (prefix .. " ") or string.sub(low, 1, #prefix + 1) == (prefix .. ":") or string.sub(low, 1, #prefix + 1) == (prefix .. ".") then
+			return t
+		end
+	end
+	return tools[slot]
+end
+
+local function isToolOnCooldown(tool, slot)
+	if not tool then return false end
+	local now = os.clock()
+	local okAttr, cdVal = pcall(function()
+		return tool:GetAttribute("Cooldown") or tool:GetAttribute("CD") or tool:GetAttribute("CoolDown") or tool:GetAttribute("RemainCD")
+	end)
+	if okAttr and type(cdVal) == "number" and cdVal > 0.05 then
+		return true, cdVal
+	end
+	local okBool, onCd = pcall(function()
+		return tool:GetAttribute("OnCooldown") or tool:GetAttribute("InCooldown") or tool:GetAttribute("Cooling")
+	end)
+	if okBool and onCd == true then
+		return true, Config.SkillCDFallbackSec
+	end
+	local last = SkillLastUsed[slot] or SkillLastUsed[tool.Name]
+	if last and (now - last) < Config.SkillCDFallbackSec then
+		return true, Config.SkillCDFallbackSec - (now - last)
+	end
+	for _, d in ipairs(tool:GetDescendants()) do
+		if d:IsA("TextLabel") then
+			local txt = string.match(d.Text or "", "^%s*(%d+%.?%d*)%s*s?%s*$")
+			if txt and (tonumber(txt) or 0) > 0.05 then
+				return true, tonumber(txt)
+			end
+		end
+	end
+	return false, 0
+end
+
+local function switchToNextAvailableSkill(sourceTag)
+	if not Config.SkillCycleEnabled then return false end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum then return false end
+
+	local checked = 0
+	local chosenSlot, chosenTool = nil, nil
+	while checked < 10 do
+		SkillCursor = (SkillCursor % 10) + 1
+		checked = checked + 1
+		if SkillSlotsEnabled[SkillCursor] then
+			local t = getToolForSlot(SkillCursor)
+			if t then
+				local onCd = isToolOnCooldown(t, SkillCursor)
+				if not onCd then
+					chosenSlot = SkillCursor
+					chosenTool = t
+					break
+				end
+			end
+		end
+	end
+
+	if not chosenTool then
+		pushTpLog("SKILL[" .. (sourceTag or "R") .. "] All enabled slots on CD")
+		return false
+	end
+
+	pcall(function()
+		if chosenTool.Parent ~= char then hum:EquipTool(chosenTool) end
+		if Config.SkillAutoEquip then
+			chosenTool:Activate()
+		end
+	end)
+	SkillLastUsed[chosenSlot] = os.clock()
+	SkillLastUsed[chosenTool.Name] = os.clock()
+	pushTpLog(string.format("SKILL[%s] Slot %d -> %s", sourceTag or "R", chosenSlot, chosenTool.Name))
+	if skillUiRefreshFn then skillUiRefreshFn() end
+	return true
 end
 
 local function cleanupAirMove()
@@ -1191,8 +1335,10 @@ end
 
 local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do Config[k] = v end
-	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = false
-	cleanupAirMove(); syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
+	for i = 1, 10 do SkillSlotsEnabled[i] = (i <= 4) end
+	table.clear(SkillLastUsed); SkillCursor = 0
+	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = nil
+	restoreNoclip(); cleanupAirMove(); syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
 	local char = LocalPlayer.Character
 	syncGuardState(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1200,6 +1346,7 @@ local function resetDefaults()
 	if Config.VirtualSkin and char then task.spawn(applyFullSkin, char) end
 	if uiRefreshFn then uiRefreshFn() end
 	if mapSelectRefreshFn then mapSelectRefreshFn() end
+	if skillUiRefreshFn then skillUiRefreshFn() end
 end
 
 local function buildMonoGUI()
@@ -1218,7 +1365,7 @@ local function buildMonoGUI()
 	main.Active = true
 	main.Parent = gui
 	Instance.new("UIStroke", main).Color = Color3.fromRGB(220, 220, 220)
-	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+	Instance.new("UICner", main).CornerRadius = UDim.new(0, 8)
 
 	local uiScale = Instance.new("UIScale")
 	uiScale.Parent = main
@@ -1358,7 +1505,71 @@ local function buildMonoGUI()
 	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
+	-- Quick Skill Switcher (1-10 + CD Skip + Hotkey)
+	local skillBox = Instance.new("Frame"); skillBox.Size = UDim2.new(1, -6, 0, 134); skillBox.BackgroundColor3 = Color3.fromRGB(18, 18, 18); skillBox.Parent = pages.Main
+	Instance.new("UICorner", skillBox).CornerRadius = UDim.new(0, 5)
+	local skillHdr = Instance.new("TextLabel"); skillHdr.Size = UDim2.new(1, -220, 0, 28); skillHdr.Position = UDim2.fromOffset(10, 4); skillHdr.BackgroundTransparency = 1; skillHdr.TextColor3 = Color3.fromRGB(240, 240, 240); skillHdr.Font = Enum.Font.GothamBold; skillHdr.TextSize = 11; skillHdr.TextXAlignment = Enum.TextXAlignment.Left; skillHdr.TextTruncate = Enum.TextTruncate.AtEnd; skillHdr.Parent = skillBox
+	local skillSetKeyBtn = Instance.new("TextButton"); skillSetKeyBtn.Size = UDim2.fromOffset(66, 22); skillSetKeyBtn.Position = UDim2.new(1, -208, 0, 7); skillSetKeyBtn.BackgroundColor3 = Color3.fromRGB(36, 36, 36); skillSetKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255); skillSetKeyBtn.Font = Enum.Font.GothamBold; skillSetKeyBtn.TextSize = 10; skillSetKeyBtn.Text = "Set Key"; skillSetKeyBtn.Parent = skillBox
+	Instance.new("UICorner", skillSetKeyBtn).CornerRadius = UDim.new(0, 4)
+	local skillNextBtn = Instance.new("TextButton"); skillNextBtn.Size = UDim2.fromOffset(78, 22); skillNextBtn.Position = UDim2.new(1, -136, 0, 7); skillNextBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); skillNextBtn.TextColor3 = Color3.fromRGB(12, 12, 12); skillNextBtn.Font = Enum.Font.GothamBold; skillNextBtn.TextSize = 10; skillNextBtn.Text = "Next Slot"; skillNextBtn.Parent = skillBox
+	Instance.new("UICorner", skillNextBtn).CornerRadius = UDim.new(0, 4)
+	local skillToggleBtn = Instance.new("TextButton"); skillToggleBtn.Size = UDim2.fromOffset(48, 22); skillToggleBtn.Position = UDim2.new(1, -54, 0, 7); skillToggleBtn.Font = Enum.Font.GothamBold; skillToggleBtn.TextSize = 10; skillToggleBtn.Parent = skillBox
+	Instance.new("UICorner", skillToggleBtn).CornerRadius = UDim.new(0, 4)
+
+	local slotGrid = Instance.new("Frame"); slotGrid.Size = UDim2.new(1, -16, 0, 62); slotGrid.Position = UDim2.fromOffset(8, 36); slotGrid.BackgroundTransparency = 1; slotGrid.Parent = skillBox
+	local gridLayout = Instance.new("UIGridLayout"); gridLayout.CellSize = UDim2.new(0.2, -5, 0, 28); gridLayout.CellPadding = UDim2.fromOffset(5, 5); gridLayout.Parent = slotGrid
+
+	local slotBtns = {}
+	for i = 1, 10 do
+		local b = Instance.new("TextButton"); b.Font = Enum.Font.GothamBold; b.TextSize = 10; b.Text = "S" .. i; b.Parent = slotGrid
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+		slotBtns[i] = b
+		b.MouseButton1Click:Connect(function()
+			SkillSlotsEnabled[i] = not SkillSlotsEnabled[i]
+			if skillUiRefreshFn then skillUiRefreshFn() end
+		end)
+	end
+
+	local skillSubRow = Instance.new("Frame"); skillSubRow.Size = UDim2.new(1, -16, 0, 24); skillSubRow.Position = UDim2.fromOffset(8, 104); skillSubRow.BackgroundTransparency = 1; skillSubRow.Parent = skillBox
+	local cdMinusBtn = Instance.new("TextButton"); cdMinusBtn.Size = UDim2.fromOffset(54, 24); cdMinusBtn.Position = UDim2.new(0, 0, 0, 0); cdMinusBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 34); cdMinusBtn.TextColor3 = Color3.fromRGB(255, 255, 255); cdMinusBtn.Font = Enum.Font.GothamBold; cdMinusBtn.TextSize = 10; cdMinusBtn.Text = "-0.5s"; cdMinusBtn.Parent = skillSubRow
+	Instance.new("UICorner", cdMinusBtn).CornerRadius = UDim.new(0, 4)
+	local cdLbl = Instance.new("TextLabel"); cdLbl.Size = UDim2.new(1, -180, 1, 0); cdLbl.Position = UDim2.fromOffset(60, 0); cdLbl.BackgroundTransparency = 1; cdLbl.TextColor3 = Color3.fromRGB(210, 210, 210); cdLbl.Font = Enum.Font.Gotham; cdLbl.TextSize = 10; cdLbl.TextXAlignment = Enum.TextXAlignment.Left; cdLbl.Parent = skillSubRow
+	local cdPlusBtn = Instance.new("TextButton"); cdPlusBtn.Size = UDim2.fromOffset(54, 24); cdPlusBtn.Position = UDim2.new(1, -118, 0, 0); cdPlusBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 34); cdPlusBtn.TextColor3 = Color3.fromRGB(255, 255, 255); cdPlusBtn.Font = Enum.Font.GothamBold; cdPlusBtn.TextSize = 10; cdPlusBtn.Text = "+0.5s"; cdPlusBtn.Parent = skillSubRow
+	Instance.new("UICorner", cdPlusBtn).CornerRadius = UDim.new(0, 4)
+	local autoActBtn = Instance.new("TextButton"); autoActBtn.Size = UDim2.fromOffset(58, 24); autoActBtn.Position = UDim2.new(1, -58, 0, 0); autoActBtn.Font = Enum.Font.GothamBold; autoActBtn.TextSize = 9; autoActBtn.Parent = skillSubRow
+	Instance.new("UICorner", autoActBtn).CornerRadius = UDim.new(0, 4)
+
+	local function refreshSkillUI()
+		skillHdr.Text = string.format("Skill Switch (1-10) | Key: %s", waitingKeybind == "SKILL" and "..." or tostring(Config.SkillHotkeyCode))
+		skillToggleBtn.Text = Config.SkillCycleEnabled and "ON" or "OFF"
+		skillToggleBtn.BackgroundColor3 = Config.SkillCycleEnabled and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(36, 36, 36)
+		skillToggleBtn.TextColor3 = Config.SkillCycleEnabled and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
+		cdLbl.Text = string.format("CD Fallback: %.1fs | Cur: %d", Config.SkillCDFallbackSec, SkillCursor)
+		autoActBtn.Text = Config.SkillAutoEquip and "AutoUse:ON" or "EquipOnly"
+		autoActBtn.BackgroundColor3 = Config.SkillAutoEquip and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(34, 34, 34)
+		autoActBtn.TextColor3 = Config.SkillAutoEquip and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(220, 220, 220)
+		for i = 1, 10 do
+			local b = slotBtns[i]
+			local en = SkillSlotsEnabled[i]
+			local t = getToolForSlot(i)
+			local onCd = t and isToolOnCooldown(t, i) or false
+			b.Text = onCd and (i .. " CD") or ("Slot " .. i)
+			b.BackgroundColor3 = en and (onCd and Color3.fromRGB(70, 70, 70) or Color3.fromRGB(235, 235, 235)) or Color3.fromRGB(28, 28, 28)
+			b.TextColor3 = (en and not onCd) and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(190, 190, 190)
+		end
+	end
+	skillUiRefreshFn = refreshSkillUI; table.insert(refreshers, refreshSkillUI)
+	refreshSkillUI()
+
+	skillSetKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = "SKILL"; refreshSkillUI(); pushTpLog("Press key for Skill Switch...") end)
+	skillNextBtn.MouseButton1Click:Connect(function() switchToNextAvailableSkill("Btn") end)
+	skillToggleBtn.MouseButton1Click:Connect(function() Config.SkillCycleEnabled = not Config.SkillCycleEnabled; refreshSkillUI() end)
+	cdMinusBtn.MouseButton1Click:Connect(function() Config.SkillCDFallbackSec = math.max(0.5, Config.SkillCDFallbackSec - 0.5); refreshSkillUI() end)
+	cdPlusBtn.MouseButton1Click:Connect(function() Config.SkillCDFallbackSec = math.min(25, Config.SkillCDFallbackSec + 0.5); refreshSkillUI() end)
+	autoActBtn.MouseButton1Click:Connect(function() Config.SkillAutoEquip = not Config.SkillAutoEquip; refreshSkillUI() end)
+
 	-- Move
+	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v then restoreNoclip() end end)
 	addToggle(pages.Move, "Air Move (No Touch Ground)", "AirMove", function(v) if not v then cleanupAirMove() end end)
 	addNumberRow(pages.Move, "Air Height", "AirHeight", 2, 40, 2)
 	addNumberRow(pages.Move, "Air Speed", "AirSpeed", 16, 120, 6)
@@ -1385,7 +1596,7 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
-	-- Map (Gọn theo chiều dọc: Mode -> Hotkey -> Toggles -> List Maps -> Log)
+	-- Map
 	local tpModes = { "Instant", "Soft", "Hop" }
 	local tpModeBtn = Instance.new("TextButton"); tpModeBtn.Size = UDim2.new(1, -6, 0, 34); tpModeBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); tpModeBtn.TextColor3 = Color3.fromRGB(12, 12, 12); tpModeBtn.Font = Enum.Font.GothamBold; tpModeBtn.TextSize = 12; tpModeBtn.Parent = pages.Map
 	Instance.new("UICorner", tpModeBtn).CornerRadius = UDim.new(0, 5)
@@ -1409,14 +1620,14 @@ local function buildMonoGUI()
 
 	local function paintHotkeyBar()
 		local m = SAVED_MAPS[math.clamp(tonumber(Config.SelectedMapIdx) or 1, 1, #SAVED_MAPS)]
-		hotkeyInfo.Text = string.format("Sel: %s | Key: %s", m and m.name or "None", waitingKeybind and "..." or tostring(Config.TPHotkeyCode))
+		hotkeyInfo.Text = string.format("Sel: %s | Key: %s", m and m.name or "None", waitingKeybind == "TP" and "..." or tostring(Config.TPHotkeyCode))
 		keyToggleBtn.Text = Config.TPHotkeyEnabled and "ON" or "OFF"
 		keyToggleBtn.BackgroundColor3 = Config.TPHotkeyEnabled and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(36, 36, 36)
 		keyToggleBtn.TextColor3 = Config.TPHotkeyEnabled and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
 	end
 	paintHotkeyBar(); table.insert(refreshers, paintHotkeyBar)
 	keyToggleBtn.MouseButton1Click:Connect(function() Config.TPHotkeyEnabled = not Config.TPHotkeyEnabled; paintHotkeyBar(); pushTpLog("Hotkey " .. (Config.TPHotkeyEnabled and "ON" or "OFF")) end)
-	setKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = true; paintHotkeyBar(); pushTpLog("Press any key for TP...") end)
+	setKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = "TP"; paintHotkeyBar(); pushTpLog("Press any key for TP...") end)
 
 	addToggle(pages.Map, "Pulse Random Player Tool on TP", "PulseEquipTP")
 	addToggle(pages.Map, "No-Ground TP (Air Grace)", "NoGroundTP")
@@ -1516,26 +1727,36 @@ local function buildMonoGUI()
 		main.Size = minimized and UDim2.fromOffset(260, 40) or UDim2.fromOffset(660, 410)
 		minBtn.Text = minimized and "+" or "-"
 	end)
-	closeBtn.MouseButton1Click:Connect(function() cleanupAirMove(); gui:Destroy() end)
+	closeBtn.MouseButton1Click:Connect(function() restoreNoclip(); cleanupAirMove(); gui:Destroy() end)
 	selectTab("Main")
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 	if waitingKeybind then
-		waitingKeybind = false
+		local mode = waitingKeybind
+		waitingKeybind = nil
 		local codeName = input.KeyCode.Name
 		if codeName ~= "Unknown" then
-			Config.TPHotkeyCode = codeName
-			pushTpLog("Hotkey set -> " .. codeName)
+			if mode == "TP" then
+				Config.TPHotkeyCode = codeName
+				pushTpLog("TP Hotkey -> " .. codeName)
+			elseif mode == "SKILL" then
+				Config.SkillHotkeyCode = codeName
+				pushTpLog("Skill Hotkey -> " .. codeName)
+			end
 		end
 		if mapSelectRefreshFn then mapSelectRefreshFn() end
+		if skillUiRefreshFn then skillUiRefreshFn() end
 		return
 	end
 	if gameProcessed or UserInputService:GetFocusedTextBox() then return end
-	if not Config.TPHotkeyEnabled or TpBusy then return end
-	if input.KeyCode.Name == tostring(Config.TPHotkeyCode) then
+	if Config.TPHotkeyEnabled and not TpBusy and input.KeyCode.Name == tostring(Config.TPHotkeyCode) then
 		teleportSelectedMap("Key")
+		return
+	end
+	if Config.SkillCycleEnabled and input.KeyCode.Name == tostring(Config.SkillHotkeyCode) then
+		switchToNextAvailableSkill("Key")
 	end
 end)
 
@@ -1560,7 +1781,10 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while task.wait(0.25) do stepRangePickup(); stepKillNPC(); applyMovementStats() end
+	while task.wait(0.5) do
+		stepRangePickup(); stepKillNPC(); applyMovementStats()
+		if skillUiRefreshFn then skillUiRefreshFn() end
+	end
 end)
 
 RunService.RenderStepped:Connect(function(dt)
@@ -1579,7 +1803,7 @@ RunService.RenderStepped:Connect(function(dt)
 end)
 
 RunService.Heartbeat:Connect(function()
-	syncHitbox(); stepAirMove()
+	syncHitbox(); stepNoclip(); stepAirMove()
 	if Config.NoGroundTP and not TpBusy and FloatAnchorY and os.clock() < FloatUntil then
 		local root = getRoot()
 		if root then
