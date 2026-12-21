@@ -74,6 +74,8 @@ local DEFAULTS = {
 	ESPGradientIdx = 1,
 	ESPMaxDist = 600,
 	TextPingPong = true,
+	TPMode = "Hop", -- Hop | Instant | Soft
+	TPHopStep = 850,
 }
 
 local Config = {}
@@ -101,6 +103,7 @@ local OUTFIT = {
 local SavedPP = {}
 local RangePart = nil
 local Busy = false
+local TpBusy = false
 local TpLockUntil = 0
 local TpLockCFrame = nil
 local PlaceTpBusy = false
@@ -570,26 +573,128 @@ local function syncHitbox()
 	RangePart.CFrame = root.CFrame
 end
 
+local function zeroPhysics(char, root)
+	pcall(function()
+		if root then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.Velocity = Vector3.zero
+			root.RotVelocity = Vector3.zero
+		end
+		for _, p in ipairs(char:GetDescendants()) do
+			if p:IsA("BasePart") then
+				p.AssemblyLinearVelocity = Vector3.zero
+				p.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end)
+end
+
 local function teleportBypass(cf)
 	local char = LocalPlayer.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not cf then return end
+	if TpBusy then return end
+	TpBusy = true
 
+	local mode = Config.TPMode or "Hop"
+	local prevSit = hum and hum.Sit
 	if hum and hum.Sit then
 		hum.Sit = false
-		task.wait(0.04)
+		task.wait(0.03)
 	end
 
-	TpLockCFrame = cf
-	TpLockUntil = os.clock() + 0.22
+	-- Tạm nhả Seat nếu đang ngồi
+	if hum and hum.SeatPart then
+		pcall(function() hum.SeatPart:Sit(nil) end)
+	end
+
+	local startPos = root.Position
+	local targetPos = cf.Position
+	local dist = (targetPos - startPos).Magnitude
+
+	-- Khóa tạm thời nhẹ để tránh xung đột cũ
+	TpLockCFrame = nil
+	TpLockUntil = 0
+
+	if mode == "Soft" then
+		-- Nhảy thẳng 1 lần rồi nhả velocity, không khóa CFrame
+		pcall(function()
+			char:PivotTo(cf)
+			root.CFrame = cf
+			zeroPhysics(char, root)
+		end)
+		task.wait(0.06)
+		TpBusy = false
+		return
+	end
+
+	if mode == "Instant" then
+		pcall(function()
+			if hum then hum.PlatformStand = true end
+			char:PivotTo(cf)
+			root.CFrame = cf
+			zeroPhysics(char, root)
+		end)
+		RunService.Heartbeat:Wait()
+		pcall(function()
+			if hum then
+				hum.PlatformStand = false
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+		end)
+		TpLockCFrame = cf
+		TpLockUntil = os.clock() + 0.12
+		TpBusy = false
+		return
+	end
+
+	-- Hop (Bypass): chia chặng ngắn giảm khả năng bị server rubberband
+	local stepSize = math.max(250, tonumber(Config.TPHopStep) or 850)
+	local steps = math.clamp(math.ceil(dist / stepSize), 1, 18)
 
 	pcall(function()
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-		char:PivotTo(cf)
-		root.CFrame = cf
+		if hum then hum.PlatformStand = true end
 	end)
+
+	for i = 1, steps do
+		char = LocalPlayer.Character
+		root = char and char:FindFirstChild("HumanoidRootPart")
+		hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not root then break end
+
+		local alpha = i / steps
+		local pos = startPos:Lerp(targetPos, alpha)
+		local stepCF = (i == steps) and cf or CFrame.lookAt(pos, targetPos)
+
+		pcall(function()
+			char:PivotTo(stepCF)
+			root.CFrame = stepCF
+			zeroPhysics(char, root)
+		end)
+		RunService.Heartbeat:Wait()
+	end
+
+	pcall(function()
+		char = LocalPlayer.Character
+		root = char and char:FindFirstChild("HumanoidRootPart")
+		hum = char and char:FindFirstChildOfClass("Humanoid")
+		if char and root then
+			char:PivotTo(cf)
+			root.CFrame = cf
+			zeroPhysics(char, root)
+		end
+		if hum then
+			hum.PlatformStand = false
+			if not prevSit then
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+		end
+	end)
+
+	task.wait(0.08)
+	TpBusy = false
 end
 
 local function runPresentCycle()
@@ -849,6 +954,7 @@ local function updateItemESP(t)
 end
 
 local function applyMovementStats()
+	if TpBusy then return end
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not hum then return end
@@ -1180,7 +1286,28 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 
-	-- Map (6 tọa độ + gradient từng map)
+	-- Map (Bypass TP + 6 tọa độ + gradient từng map)
+	local tpModes = { "Hop", "Instant", "Soft" }
+	local tpModeBtn = Instance.new("TextButton")
+	tpModeBtn.Size = UDim2.new(1, -6, 0, 32)
+	tpModeBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+	tpModeBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	tpModeBtn.Font = Enum.Font.GothamBold
+	tpModeBtn.TextSize = 12
+	tpModeBtn.Parent = pages.Map
+	Instance.new("UICorner", tpModeBtn).CornerRadius = UDim.new(0, 4)
+	local function paintTpMode() tpModeBtn.Text = "Bypass Mode: " .. Config.TPMode end
+	paintTpMode()
+	table.insert(refreshers, paintTpMode)
+	tpModeBtn.MouseButton1Click:Connect(function()
+		local idx = 1
+		for i, m in ipairs(tpModes) do if m == Config.TPMode then idx = i break end end
+		Config.TPMode = tpModes[(idx % #tpModes) + 1]
+		paintTpMode()
+	end)
+
+	addNumberRow(pages.Map, "Hop Step", "TPHopStep", 300, 2500, 250)
+
 	local mapStatus = Instance.new("TextLabel")
 	mapStatus.Size = UDim2.new(1, -6, 0, 22)
 	mapStatus.BackgroundTransparency = 1
@@ -1232,12 +1359,12 @@ local function buildMonoGUI()
 		Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 4)
 
 		tpBtn.MouseButton1Click:Connect(function()
-			mapStatus.Text = "TP -> " .. m.name
-			teleportBypass(m.cframe * CFrame.new(0, 3, 0))
+			mapStatus.Text = "Bypass TP -> " .. m.name
+			task.spawn(teleportBypass, m.cframe * CFrame.new(0, 3, 0))
 		end)
 	end
 
-	-- Place (TP game / dịch chuyển sang place khác + nhập PlaceId thủ công)
+	-- Place
 	local placeInputRow = Instance.new("Frame")
 	placeInputRow.Size = UDim2.new(1, -6, 0, 34)
 	placeInputRow.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
@@ -1444,7 +1571,7 @@ end)
 
 RunService.Heartbeat:Connect(function()
 	syncHitbox()
-	if TpLockCFrame and os.clock() < TpLockUntil then
+	if not TpBusy and TpLockCFrame and os.clock() < TpLockUntil then
 		local root = getRoot()
 		if root and (root.Position - TpLockCFrame.Position).Magnitude > 14 then
 			pcall(function()
