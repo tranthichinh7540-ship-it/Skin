@@ -78,6 +78,8 @@ local DEFAULTS = {
 	TPHopStep = 850,
 	NoGroundTP = true,
 	TPFloatSec = 0.45,
+	GodMode = false,
+	BlockSkills = false,
 }
 
 local Config = {}
@@ -118,6 +120,9 @@ local activeGen = 0
 local hookedWorkspace = false
 local originalDisplayName = player.DisplayName
 local charConns = {}
+local godConns = {}
+local savedMaxHealth = nil
+local godSyncing = false
 local uiRefreshFn = nil
 
 local espFolder = nil
@@ -142,11 +147,15 @@ local function buildColorSequence(colors)
 	return ColorSequence.new(keys)
 end
 
-local function clearConns()
-	for i = #charConns, 1, -1 do
-		pcall(function() charConns[i]:Disconnect() end)
-		charConns[i] = nil
+local function clearConnList(list)
+	for i = #list, 1, -1 do
+		pcall(function() list[i]:Disconnect() end)
+		list[i] = nil
 	end
+end
+
+local function clearConns()
+	clearConnList(charConns)
 end
 
 local function clearKorblox(char)
@@ -473,11 +482,122 @@ local function applyFullSkin(char)
 	end
 end
 
-if player.Character then task.spawn(applyFullSkin, player.Character) end
+local function neutralizeSkillDesc(desc)
+	if not Config.BlockSkills or not desc then return end
+	local nameLower = string.lower(desc.Name)
+	if desc:IsA("BasePart") and (
+		string.find(nameLower, "hitbox", 1, true) or
+		string.find(nameLower, "skill", 1, true) or
+		string.find(nameLower, "dmg", 1, true) or
+		string.find(nameLower, "damage", 1, true) or
+		string.find(nameLower, "projectile", 1, true)
+	) then
+		pcall(function()
+			desc.CanTouch = false
+			desc.CanQuery = false
+			desc.Transparency = 1
+		end)
+	elseif desc:IsA("ForceField") then
+		pcall(function() desc.Visible = false end)
+	end
+end
+
+local function syncGodState(char)
+	local targetChar = char or player.Character
+	clearConnList(godConns)
+	if not targetChar then return end
+
+	local hum = targetChar:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if Config.GodMode then
+			if not savedMaxHealth and hum.MaxHealth > 0 and hum.MaxHealth < math.huge then
+				savedMaxHealth = hum.MaxHealth
+			end
+			godSyncing = true
+			pcall(function()
+				hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+				hum.MaxHealth = math.huge
+				hum.Health = math.huge
+			end)
+			godSyncing = false
+
+			table.insert(godConns, hum.HealthChanged:Connect(function(hp)
+				if not Config.GodMode or godSyncing then return end
+				if hp < math.huge then
+					godSyncing = true
+					pcall(function()
+						hum.MaxHealth = math.huge
+						hum.Health = math.huge
+					end)
+					godSyncing = false
+				end
+			end))
+
+			table.insert(godConns, hum.Died:Connect(function()
+				if not Config.GodMode then return end
+				godSyncing = true
+				pcall(function()
+					hum.MaxHealth = math.huge
+					hum.Health = math.huge
+					hum:ChangeState(Enum.HumanoidStateType.Running)
+				end)
+				godSyncing = false
+			end))
+		else
+			local restoreHp = savedMaxHealth or (hum.MaxHealth < math.huge and hum.MaxHealth or 100)
+			godSyncing = true
+			pcall(function()
+				hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+				if hum.Health <= 0 then
+					hum.MaxHealth = restoreHp
+					hum.Health = restoreHp
+					hum:ChangeState(Enum.HumanoidStateType.Running)
+				else
+					hum.MaxHealth = restoreHp
+					hum.Health = math.min(hum.Health, restoreHp)
+				end
+			end)
+			godSyncing = false
+		end
+	end
+
+	if Config.BlockSkills then
+		for _, desc in ipairs(targetChar:GetDescendants()) do
+			neutralizeSkillDesc(desc)
+		end
+		table.insert(godConns, targetChar.DescendantAdded:Connect(neutralizeSkillDesc))
+	end
+end
+
+local mt = getrawmetatable and getrawmetatable(game)
+if mt and newcclosure and setreadonly then
+	pcall(function()
+		local oldNamecall = mt.__namecall
+		setreadonly(mt, false)
+		mt.__namecall = newcclosure(function(self, ...)
+			local method = getnamecallmethod()
+			if (Config.GodMode or Config.BlockSkills) and typeof(self) == "Instance" and self:IsA("Humanoid") then
+				local char = player.Character
+				if char and self:IsDescendantOf(char) and method == "TakeDamage" then
+					return nil
+				end
+			end
+			return oldNamecall(self, ...)
+		end)
+		setreadonly(mt, true)
+	end)
+end
+
+if player.Character then
+	task.spawn(applyFullSkin, player.Character)
+	syncGodState(player.Character)
+end
 player.CharacterAdded:Connect(function(char)
+	savedMaxHealth = nil
 	clearConns()
 	cleanupVirtualSkin(char)
 	task.defer(applyFullSkin, char)
+	task.defer(syncGodState, char)
 end)
 
 local function getRoot()
@@ -689,7 +809,6 @@ local function teleportBypass(cf)
 		return
 	end
 
-	-- Hop: chia chặng + giữ trạng thái lơ lửng khi kết thúc để tránh bắt landing đột ngột
 	local stepSize = math.max(250, tonumber(Config.TPHopStep) or 850)
 	local steps = math.clamp(math.ceil(dist / stepSize), 1, 18)
 
@@ -1022,6 +1141,7 @@ local function resetDefaults()
 	syncHitbox()
 	updateItemESP()
 	local char = LocalPlayer.Character
+	syncGodState(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum then
 		hum.WalkSpeed = 16
@@ -1047,8 +1167,8 @@ local function buildMonoGUI()
 	gui.Parent = pg
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.fromOffset(480, 355)
-	main.Position = UDim2.new(0.5, -240, 0.5, -177)
+	main.Size = UDim2.fromOffset(540, 355)
+	main.Position = UDim2.new(0.5, -270, 0.5, -177)
 	main.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -1179,9 +1299,9 @@ local function buildMonoGUI()
 		end
 	end
 
-	for _, name in ipairs({ "Main", "Move", "NPC", "Map", "Place", "ESP", "Skin" }) do
+	for _, name in ipairs({ "Main", "Move", "God", "NPC", "Map", "Place", "ESP", "Skin" }) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 62, 1, 0)
+		b.Size = UDim2.new(0, 60, 1, 0)
 		b.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
 		b.TextColor3 = Color3.fromRGB(235, 235, 235)
 		b.Font = Enum.Font.GothamBold
@@ -1256,7 +1376,13 @@ local function buildMonoGUI()
 		txt.TextXAlignment = Enum.TextXAlignment.Left
 		txt.Parent = row
 
-		local function paint() txt.Text = label .. ": " .. tostring(Config[key]) end
+		local function paint()
+			local val = Config[key]
+			if type(val) == "number" and step < 1 then
+				val = math.floor(val * 10 + 0.5) / 10
+			end
+			txt.Text = label .. ": " .. tostring(val)
+		end
 		paint()
 		table.insert(refreshers, paint)
 
@@ -1272,7 +1398,9 @@ local function buildMonoGUI()
 			btn.Parent = row
 			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
 			btn.MouseButton1Click:Connect(function()
-				Config[key] = math.clamp(Config[key] + delta, minVal, maxVal)
+				local nextVal = math.clamp(Config[key] + delta, minVal, maxVal)
+				if step < 1 then nextVal = math.floor(nextVal * 10 + 0.5) / 10 end
+				Config[key] = nextVal
 				paint()
 				if cb then cb(Config[key]) end
 			end)
@@ -1324,6 +1452,10 @@ local function buildMonoGUI()
 	resetMoveBtn.Parent = pages.Move
 	Instance.new("UICorner", resetMoveBtn).CornerRadius = UDim.new(0, 4)
 	resetMoveBtn.MouseButton1Click:Connect(resetDefaults)
+
+	-- God
+	addToggle(pages.God, "God Mode (Client)", "GodMode", function() syncGodState(player.Character) end)
+	addToggle(pages.God, "Block Skills / Hitboxes", "BlockSkills", function() syncGodState(player.Character) end)
 
 	-- NPC
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
@@ -1559,7 +1691,7 @@ local function buildMonoGUI()
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		body.Visible = not minimized
-		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(480, 355)
+		main.Size = minimized and UDim2.fromOffset(230, 36) or UDim2.fromOffset(540, 355)
 		minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
@@ -1616,6 +1748,19 @@ end)
 
 RunService.Heartbeat:Connect(function()
 	syncHitbox()
+
+	if Config.GodMode and not godSyncing then
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and (hum.MaxHealth ~= math.huge or hum.Health ~= math.huge) then
+			godSyncing = true
+			pcall(function()
+				hum.MaxHealth = math.huge
+				hum.Health = math.huge
+			end)
+			godSyncing = false
+		end
+	end
 
 	if Config.NoGroundTP and not TpBusy and FloatAnchorY and os.clock() < FloatUntil then
 		local root = getRoot()
