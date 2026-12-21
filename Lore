@@ -104,6 +104,8 @@ local OUTFIT = {
 	},
 }
 
+local GOD_MAX_HP = 1e9
+
 local SavedPP = {}
 local RangePart = nil
 local Busy = false
@@ -123,6 +125,8 @@ local charConns = {}
 local godConns = {}
 local savedMaxHealth = nil
 local godSyncing = false
+local godDebounce = false
+local godConnToken = 0
 local uiRefreshFn = nil
 
 local espFolder = nil
@@ -180,6 +184,7 @@ end
 
 local function isExactHp(hum)
 	if not hum then return false end
+	if Config.GodMode then return true end
 	return math.abs(hum.MaxHealth - OUTFIT.ExactHp) <= OUTFIT.HpEpsilon
 end
 
@@ -439,7 +444,7 @@ local function applyFullSkin(char)
 
 	if hum then
 		table.insert(charConns, hum:GetPropertyChangedSignal("MaxHealth"):Connect(function()
-			if not Config.VirtualSkin then return end
+			if not Config.VirtualSkin or Config.GodMode then return end
 			if isExactHp(hum) then
 				task.defer(applyFullSkin, char)
 			else
@@ -502,59 +507,79 @@ local function neutralizeSkillDesc(desc)
 	end
 end
 
+local function clampHumGod(hum)
+	if not hum or not hum.Parent then return false end
+	return pcall(function()
+		if hum:GetState() == Enum.HumanoidStateType.Dead then
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
+		if hum.MaxHealth ~= GOD_MAX_HP then
+			hum.MaxHealth = GOD_MAX_HP
+		end
+		if hum.Health < GOD_MAX_HP then
+			hum.Health = GOD_MAX_HP
+		end
+	end)
+end
+
 local function syncGodState(char)
 	local targetChar = char or player.Character
 	clearConnList(godConns)
+	godConnToken = godConnToken + 1
+	local token = godConnToken
+	godDebounce = false
 	if not targetChar then return end
 
 	local hum = targetChar:FindFirstChildOfClass("Humanoid")
 	if hum then
 		if Config.GodMode then
-			if not savedMaxHealth and hum.MaxHealth > 0 and hum.MaxHealth < math.huge then
+			if not savedMaxHealth and hum.MaxHealth > 0 and hum.MaxHealth < 1e8 then
 				savedMaxHealth = hum.MaxHealth
 			end
+
+			pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false) end)
 			godSyncing = true
-			pcall(function()
-				hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-				hum.MaxHealth = math.huge
-				hum.Health = math.huge
-			end)
+			clampHumGod(hum)
 			godSyncing = false
 
 			table.insert(godConns, hum.HealthChanged:Connect(function(hp)
-				if not Config.GodMode or godSyncing then return end
-				if hp < math.huge then
+				if token ~= godConnToken or not Config.GodMode or godSyncing or godDebounce then return end
+				if hp ~= hp or hp < GOD_MAX_HP * 0.5 then
+					godDebounce = true
 					godSyncing = true
-					pcall(function()
-						hum.MaxHealth = math.huge
-						hum.Health = math.huge
+					task.defer(function()
+						if token == godConnToken and Config.GodMode then
+							clampHumGod(hum)
+						end
+						godSyncing = false
+						task.wait(0.05)
+						godDebounce = false
 					end)
-					godSyncing = false
 				end
 			end))
 
 			table.insert(godConns, hum.Died:Connect(function()
-				if not Config.GodMode then return end
+				if token ~= godConnToken or not Config.GodMode or godDebounce then return end
+				godDebounce = true
 				godSyncing = true
-				pcall(function()
-					hum.MaxHealth = math.huge
-					hum.Health = math.huge
-					hum:ChangeState(Enum.HumanoidStateType.Running)
+				task.defer(function()
+					if token == godConnToken and Config.GodMode then
+						clampHumGod(hum)
+					end
+					godSyncing = false
+					task.wait(0.1)
+					godDebounce = false
 				end)
-				godSyncing = false
 			end))
 		else
-			local restoreHp = savedMaxHealth or (hum.MaxHealth < math.huge and hum.MaxHealth or 100)
+			local restoreHp = savedMaxHealth or (hum.MaxHealth < 1e8 and hum.MaxHealth or 100)
 			godSyncing = true
 			pcall(function()
 				hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
-				if hum.Health <= 0 then
-					hum.MaxHealth = restoreHp
-					hum.Health = restoreHp
+				hum.MaxHealth = restoreHp
+				hum.Health = (hum.Health <= 0) and restoreHp or math.min(hum.Health, restoreHp)
+				if hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Dead then
 					hum:ChangeState(Enum.HumanoidStateType.Running)
-				else
-					hum.MaxHealth = restoreHp
-					hum.Health = math.min(hum.Health, restoreHp)
 				end
 			end)
 			godSyncing = false
@@ -565,21 +590,27 @@ local function syncGodState(char)
 		for _, desc in ipairs(targetChar:GetDescendants()) do
 			neutralizeSkillDesc(desc)
 		end
-		table.insert(godConns, targetChar.DescendantAdded:Connect(neutralizeSkillDesc))
+		table.insert(godConns, targetChar.DescendantAdded:Connect(function(desc)
+			if token == godConnToken then
+				neutralizeSkillDesc(desc)
+			end
+		end))
 	end
 end
 
 local mt = getrawmetatable and getrawmetatable(game)
-if mt and newcclosure and setreadonly then
+if mt and newcclosure and setreadonly and checkcaller and not mt.__godHooked then
 	pcall(function()
 		local oldNamecall = mt.__namecall
 		setreadonly(mt, false)
+		mt.__godHooked = true
 		mt.__namecall = newcclosure(function(self, ...)
-			local method = getnamecallmethod()
-			if (Config.GodMode or Config.BlockSkills) and typeof(self) == "Instance" and self:IsA("Humanoid") then
-				local char = player.Character
-				if char and self:IsDescendantOf(char) and method == "TakeDamage" then
-					return nil
+			if not checkcaller() and (Config.GodMode or Config.BlockSkills) then
+				if getnamecallmethod() == "TakeDamage" and typeof(self) == "Instance" and self:IsA("Humanoid") then
+					local char = player.Character
+					if char and self:IsDescendantOf(char) then
+						return nil
+					end
 				end
 			end
 			return oldNamecall(self, ...)
@@ -1749,15 +1780,12 @@ end)
 RunService.Heartbeat:Connect(function()
 	syncHitbox()
 
-	if Config.GodMode and not godSyncing then
+	if Config.GodMode and not godSyncing and not godDebounce then
 		local char = player.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum and (hum.MaxHealth ~= math.huge or hum.Health ~= math.huge) then
+		if hum and hum.Health > 0 and (hum.MaxHealth ~= GOD_MAX_HP or hum.Health < GOD_MAX_HP) then
 			godSyncing = true
-			pcall(function()
-				hum.MaxHealth = math.huge
-				hum.Health = math.huge
-			end)
+			clampHumGod(hum)
 			godSyncing = false
 		end
 	end
