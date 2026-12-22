@@ -49,6 +49,11 @@ local DEFAULTS = {
 	StunNPC = false,
 	StunRange = 80,
 	ShowStunRange = false,
+	HighlightNPC = false,
+	HighlightNPCRange = 160,
+	ShowHighlightRange = false,
+	HighlightItem = false,
+	HighlightItemRange = 220,
 	VirtualSkin = true,
 	Noclip = false,
 	SpeedWalkLoop = false,
@@ -58,6 +63,9 @@ local DEFAULTS = {
 	AirMove = false,
 	AirHeight = 8,
 	AirSpeed = 36,
+	SkyHover = false,
+	SkyHoverStuds = 45,
+	SkyHoverSpeed = 40,
 	AimAssist = false,
 	AimFOV = 160,
 	AimSmooth = 0.25,
@@ -111,8 +119,13 @@ local SavedPP = {}
 local RangePart = nil
 local KillRangePart = nil
 local StunRangePart = nil
-local StunnedNPCCache = {} -- [Model] = { hum, ws, jp, platformStand, anchoredParts = { [BasePart] = bool } }
-local KillCooldownCache = {} -- [Model] = nextTime
+local HighlightRangePart = nil
+local StunnedNPCCache = {}
+local KillCooldownCache = {}
+
+local npcHighlights = {}
+local itemHighlights = {}
+local lastHighlightScan = 0
 
 local Busy = false
 local MorphBusy = false
@@ -127,6 +140,11 @@ local tpGen = 0
 local airBV = nil
 local airBG = nil
 local airAnchorY = nil
+
+local skyBP = nil
+local skyBG = nil
+local skyAnchorPos = nil
+local skySavedGravity = nil
 
 local cachedShirtTpl, cachedPantsTpl
 local activeGen = 0
@@ -534,9 +552,7 @@ local function syncGodMode(char)
 			if not Config.GodMode then lastGodHp = hp; return end
 			local prev = lastGodHp or hp
 			if hp < prev and prev > 1 then
-				pcall(function()
-					hum.Health = math.max(hp, prev)
-				end)
+				pcall(function() hum.Health = math.max(hp, prev) end)
 				pushTpLog(string.format("GOD guard %.0f->%.0f", hp, hum.Health))
 			end
 			lastGodHp = hum.Health
@@ -558,15 +574,6 @@ local function syncGodMode(char)
 	end
 end
 
-player.CharacterAdded:Connect(function(char)
-	airAnchorY = nil
-	table.clear(NoclipSavedCollide)
-	clearConns()
-	cleanupVirtualSkin(char)
-	task.defer(applyFullSkin, char)
-	task.defer(syncGodMode, char)
-end)
-
 local function getRoot()
 	local char = LocalPlayer.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
@@ -583,7 +590,7 @@ local function stepNoclip()
 	if TpBusy then return end
 	local char = LocalPlayer.Character
 	if not char then return end
-	if not Config.Noclip then
+	if not Config.Noclip and not Config.SkyHover then
 		if next(NoclipSavedCollide) ~= nil then restoreNoclip() end
 		return
 	end
@@ -601,7 +608,92 @@ local function cleanupAirMove()
 	airAnchorY = nil
 end
 
+local function cleanupSkyHover()
+	if skyBP then pcall(function() skyBP:Destroy() end); skyBP = nil end
+	if skyBG then pcall(function() skyBG:Destroy() end); skyBG = nil end
+	skyAnchorPos = nil
+	if skySavedGravity ~= nil then
+		pcall(function() Workspace.Gravity = skySavedGravity end)
+		skySavedGravity = nil
+	end
+end
+
+local function stepSkyHover(dt)
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not Config.SkyHover or not char or not root or not hum or TpBusy then
+		cleanupSkyHover()
+		return
+	end
+
+	if skySavedGravity == nil then
+		skySavedGravity = Workspace.Gravity
+	end
+	pcall(function() Workspace.Gravity = 0 end)
+
+	if not skyBP or skyBP.Parent ~= root then
+		cleanupSkyHover()
+		skySavedGravity = Workspace.Gravity
+		pcall(function() Workspace.Gravity = 0 end)
+
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.FilterDescendantsInstances = { char }
+		local res = Workspace:Raycast(root.Position, Vector3.new(0, -500, 0), rp)
+		local baseY = res and res.Position.Y or root.Position.Y
+		local targetY = math.max(root.Position.Y, baseY + Config.SkyHoverStuds)
+		skyAnchorPos = Vector3.new(root.Position.X, targetY, root.Position.Z)
+
+		skyBP = Instance.new("BodyPosition")
+		skyBP.Name = "TrueSkyHoverPos"
+		skyBP.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+		skyBP.P = 12000
+		skyBP.D = 900
+		skyBP.Position = skyAnchorPos
+		skyBP.Parent = root
+
+		skyBG = Instance.new("BodyGyro")
+		skyBG.Name = "TrueSkyHoverGyro"
+		skyBG.MaxTorque = Vector3.new(1e5, 0, 1e5)
+		skyBG.P = 3000
+		skyBG.CFrame = root.CFrame
+		skyBG.Parent = root
+	end
+
+	if not skyAnchorPos then skyAnchorPos = root.Position end
+
+	local moveDir = hum.MoveDirection
+	local horizVel = Vector3.new(moveDir.X, 0, moveDir.Z)
+	if horizVel.Magnitude > 0.01 then
+		horizVel = horizVel.Unit * Config.SkyHoverSpeed
+		skyAnchorPos = skyAnchorPos + horizVel * math.clamp(dt or 0.016, 0, 0.1)
+	end
+
+	if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
+		skyAnchorPos = skyAnchorPos + Vector3.new(0, Config.SkyHoverSpeed * 0.75 * math.clamp(dt or 0.016, 0, 0.1), 0)
+	elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
+		skyAnchorPos = skyAnchorPos - Vector3.new(0, Config.SkyHoverSpeed * 0.75 * math.clamp(dt or 0.016, 0, 0.1), 0)
+	end
+
+	skyBP.Position = skyAnchorPos
+
+	local cam = Workspace.CurrentCamera
+	local flatLook = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.zero
+	if flatLook.Magnitude > 0.01 then
+		skyBG.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook.Unit)
+	end
+
+	pcall(function()
+		hum.PlatformStand = false
+		if hum:GetState() == Enum.HumanoidStateType.Freefall then
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
+	end)
+end
+
 local function stepAirMove()
+	if Config.SkyHover then cleanupAirMove(); return end
 	local char = LocalPlayer.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -631,6 +723,16 @@ local function stepAirMove()
 	airBV.Velocity = Vector3.new(moveDir.X * Config.AirSpeed, vert, moveDir.Z * Config.AirSpeed)
 	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Flying) end)
 end
+
+player.CharacterAdded:Connect(function(char)
+	airAnchorY = nil
+	cleanupSkyHover()
+	table.clear(NoclipSavedCollide)
+	clearConns()
+	cleanupVirtualSkin(char)
+	task.defer(applyFullSkin, char)
+	task.defer(syncGodMode, char)
+end)
 
 local function isNPCModel(m, myChar)
 	if not m or not m:IsA("Model") or m == myChar then return false end
@@ -796,6 +898,7 @@ local function syncHitbox()
 		if RangePart then RangePart:Destroy(); RangePart = nil end
 		if KillRangePart then KillRangePart:Destroy(); KillRangePart = nil end
 		if StunRangePart then StunRangePart:Destroy(); StunRangePart = nil end
+		if HighlightRangePart then HighlightRangePart:Destroy(); HighlightRangePart = nil end
 		return
 	end
 
@@ -822,9 +925,106 @@ local function syncHitbox()
 	elseif StunRangePart then
 		StunRangePart:Destroy(); StunRangePart = nil
 	end
+
+	if Config.ShowHighlightRange then
+		if not HighlightRangePart then HighlightRangePart = makeSphere("DeltaHighlightRange", Color3.fromRGB(220, 220, 220), 0.85) end
+		local d = Config.HighlightNPCRange * 2
+		HighlightRangePart.Size = Vector3.new(d, d, d); HighlightRangePart.CFrame = root.CFrame
+	elseif HighlightRangePart then
+		HighlightRangePart:Destroy(); HighlightRangePart = nil
+	end
 end
 
--- Stun NPC: freeze an toàn (không gỡ Parent = nil để tránh lỗi/respawn NPC đặc biệt)
+local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
+
+local function isDropCandidate(obj)
+	if obj:IsA("ProximityPrompt") then
+		local p = obj.Parent
+		if p and not Players:GetPlayerFromCharacter(p:FindFirstAncestorOfClass("Model")) then return p end
+		return nil
+	end
+	if (obj:IsA("BasePart") or obj:IsA("Model")) and not Players:GetPlayerFromCharacter(obj:FindFirstAncestorOfClass("Model")) then
+		local low = string.lower(obj.Name)
+		for _, k in ipairs(ITEM_KEYWORDS) do if string.find(low, k, 1, true) then return obj end end
+	end
+	return nil
+end
+
+local function clearHighlightMap(map)
+	for obj, hl in pairs(map) do
+		if hl then pcall(function() hl:Destroy() end) end
+		map[obj] = nil
+	end
+end
+
+local function makeHighlight(adornee, fillColor, outlineColor, fillTrans)
+	local hl = Instance.new("Highlight")
+	hl.Name = "TrueMonoHighlight"
+	hl.Adornee = adornee
+	hl.FillColor = fillColor
+	hl.OutlineColor = outlineColor
+	hl.FillTransparency = fillTrans
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Parent = adornee
+	return hl
+end
+
+local function updateHighlights()
+	local root = getRoot()
+	local myChar = LocalPlayer.Character
+
+	if not Config.HighlightNPC or not root then
+		clearHighlightMap(npcHighlights)
+	end
+	if not Config.HighlightItem or not root then
+		clearHighlightMap(itemHighlights)
+	end
+	if (not Config.HighlightNPC and not Config.HighlightItem) or not root then return end
+
+	local activeNPCs, activeItems = {}, {}
+	local scanned = 0
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		if scanned >= 350 then break end
+		if Config.HighlightNPC and isNPCModel(d, myChar) then
+			local anchor = getNPCAnchorPart(d)
+			if anchor and (anchor.Position - root.Position).Magnitude <= Config.HighlightNPCRange then
+				activeNPCs[d] = true
+				scanned = scanned + 1
+				if not npcHighlights[d] or not npcHighlights[d].Parent then
+					npcHighlights[d] = makeHighlight(d, Color3.fromRGB(240, 240, 240), Color3.fromRGB(255, 255, 255), 0.68)
+				end
+			end
+		end
+		if Config.HighlightItem then
+			local target = isDropCandidate(d)
+			if target and (target:IsA("Model") or target:IsA("BasePart")) then
+				local pos = getPos(target)
+				if pos and (pos - root.Position).Magnitude <= Config.HighlightItemRange then
+					activeItems[target] = true
+					scanned = scanned + 1
+					if not itemHighlights[target] or not itemHighlights[target].Parent then
+						itemHighlights[target] = makeHighlight(target, Color3.fromRGB(190, 235, 255), Color3.fromRGB(255, 255, 255), 0.62)
+					end
+				end
+			end
+		end
+	end
+
+	for obj, hl in pairs(npcHighlights) do
+		if not activeNPCs[obj] or not obj.Parent then
+			if hl then pcall(function() hl:Destroy() end) end
+			npcHighlights[obj] = nil
+		end
+	end
+	for obj, hl in pairs(itemHighlights) do
+		if not activeItems[obj] or not obj.Parent then
+			if hl then pcall(function() hl:Destroy() end) end
+			itemHighlights[obj] = nil
+		end
+	end
+end
+
 local function restoreStunnedNPCs()
 	for model, info in pairs(StunnedNPCCache) do
 		if model and model.Parent then
@@ -836,9 +1036,7 @@ local function restoreStunnedNPCs()
 				end
 				if info.anchoredParts then
 					for part, wasAnchored in pairs(info.anchoredParts) do
-						if part and part.Parent then
-							part.Anchored = wasAnchored
-						end
+						if part and part.Parent then part.Anchored = wasAnchored end
 					end
 				end
 			end)
@@ -856,18 +1054,6 @@ local function stepStunNPC()
 	if not root then return end
 	local myChar = LocalPlayer.Character
 	local now = os.clock()
-
-	for model, info in pairs(StunnedNPCCache) do
-		if not model or not model.Parent then
-			StunnedNPCCache[model] = nil
-		else
-			local anchor = getNPCAnchorPart(model)
-			if not anchor or (anchor.Position - root.Position).Magnitude > Config.StunRange * 1.25 then
-				-- Giữ nguyên nếu vẫn đang bật, chỉ dọn khi model mất
-			end
-		end
-	end
-
 	for _, m in ipairs(Workspace:GetDescendants()) do
 		if isNPCModel(m, myChar) then
 			local anchor = getNPCAnchorPart(m)
@@ -876,9 +1062,7 @@ local function stepStunNPC()
 				if not StunnedNPCCache[m] then
 					local anchoredParts = {}
 					for _, d in ipairs(m:GetDescendants()) do
-						if d:IsA("BasePart") then
-							anchoredParts[d] = d.Anchored
-						end
+						if d:IsA("BasePart") then anchoredParts[d] = d.Anchored end
 					end
 					StunnedNPCCache[m] = {
 						hum = hum,
@@ -892,9 +1076,7 @@ local function stepStunNPC()
 				local entry = StunnedNPCCache[m]
 				pcall(function()
 					if hum and hum.Parent then
-						hum.WalkSpeed = 0
-						hum.JumpPower = 0
-						hum.PlatformStand = true
+						hum.WalkSpeed = 0; hum.JumpPower = 0; hum.PlatformStand = true
 					end
 					if anchor then
 						anchor.AssemblyLinearVelocity = Vector3.zero
@@ -917,13 +1099,10 @@ local function stepStunNPC()
 	end
 end
 
--- Kill NPC: hỗ trợ cả Humanoid chuẩn, ValueObject/Attribute máu, và touch pulse cho NPC đặc biệt
 local function tryZeroCustomHealth(model)
 	for _, attr in ipairs({ "HP", "Health", "Hp", "Life" }) do
 		local v = model:GetAttribute(attr)
-		if type(v) == "number" and v > 0 then
-			pcall(function() model:SetAttribute(attr, 0) end)
-		end
+		if type(v) == "number" and v > 0 then pcall(function() model:SetAttribute(attr, 0) end) end
 	end
 	for _, d in ipairs(model:GetDescendants()) do
 		if d:IsA("NumberValue") or d:IsA("IntValue") then
@@ -941,11 +1120,7 @@ local function stepKillNPC()
 	if not root then return end
 	local myChar = LocalPlayer.Character
 	local now = os.clock()
-
-	for model, t in pairs(KillCooldownCache) do
-		if now > t then KillCooldownCache[model] = nil end
-	end
-
+	for model, t in pairs(KillCooldownCache) do if now > t then KillCooldownCache[model] = nil end end
 	for _, m in ipairs(Workspace:GetDescendants()) do
 		if isNPCModel(m, myChar) then
 			local hum = m:FindFirstChildOfClass("Humanoid")
@@ -962,7 +1137,6 @@ local function stepKillNPC()
 						end
 						tryZeroCustomHealth(m)
 					end)
-					-- Thử touch/hitbox pulse cho NPC đặc biệt không nhận trực tiếp Health = 0
 					if firetouchinterest then
 						pcall(function()
 							for _, p in ipairs(m:GetDescendants()) do
@@ -974,10 +1148,7 @@ local function stepKillNPC()
 							end
 						end)
 					end
-					-- Fallback BreakJoints nếu NPC thường vẫn không chết sau 2 nhịp
-					if hum and hum.Health > 0 then
-						pcall(function() m:BreakJoints() end)
-					end
+					if hum and hum.Health > 0 then pcall(function() m:BreakJoints() end) end
 				end
 			end
 		end
@@ -1021,12 +1192,8 @@ end
 
 local function pickRandomPlayerTool(char, bp)
 	local pool = {}
-	if char then
-		for _, t in ipairs(char:GetChildren()) do if t:IsA("Tool") then table.insert(pool, t) end end
-	end
-	if bp then
-		for _, t in ipairs(bp:GetChildren()) do if t:IsA("Tool") then table.insert(pool, t) end end
-	end
+	if char then for _, t in ipairs(char:GetChildren()) do if t:IsA("Tool") then table.insert(pool, t) end end end
+	if bp then for _, t in ipairs(bp:GetChildren()) do if t:IsA("Tool") then table.insert(pool, t) end end end
 	if #pool == 0 then return nil end
 	return pool[rng:NextInteger(1, #pool)]
 end
@@ -1061,6 +1228,7 @@ local function teleportBypass(cf, label)
 	TpBusy = true; TpCooldownUntil = os.clock() + 0.16; tpGen = tpGen + 1
 	local gen = tpGen
 	if Config.AirMove then cleanupAirMove() end
+	if Config.SkyHover then cleanupSkyHover() end
 	local mode = Config.TPMode or "Instant"
 	local origin = root.CFrame; local targetCF = cf * CFrame.new(0, 2.5, 0); local targetPos = targetCF.Position
 	local dist = (targetPos - origin.Position).Magnitude; local nameLabel = label or "Map"
@@ -1096,6 +1264,7 @@ local function teleportBypass(cf, label)
 	char = LocalPlayer.Character; root = char and char:FindFirstChild("HumanoidRootPart"); hum = char and char:FindFirstChildOfClass("Humanoid")
 	if root then
 		if airAnchorY ~= nil then airAnchorY = root.Position.Y end
+		if Config.SkyHover then skyAnchorPos = root.Position end
 		armAirGrace(root, hum, Config.TPFloatSec)
 	end
 	task.delay(0.22, function()
@@ -1216,21 +1385,6 @@ local function stepRangePickup()
 	end
 end
 
-local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
-
-local function isDropCandidate(obj)
-	if obj:IsA("ProximityPrompt") then
-		local p = obj.Parent
-		if p and not Players:GetPlayerFromCharacter(p:FindFirstAncestorOfClass("Model")) then return p end
-		return nil
-	end
-	if (obj:IsA("BasePart") or obj:IsA("Model")) and not Players:GetPlayerFromCharacter(obj:FindFirstAncestorOfClass("Model")) then
-		local low = string.lower(obj.Name)
-		for _, k in ipairs(ITEM_KEYWORDS) do if string.find(low, k, 1, true) then return obj end end
-	end
-	return nil
-end
-
 local function ensureEspFolder()
 	if espFolder and espFolder.Parent then return espFolder end
 	local pg = player:FindFirstChildOfClass("PlayerGui"); if not pg then return nil end
@@ -1287,7 +1441,7 @@ local function updateItemESP(t)
 end
 
 local function applyMovementStats()
-	if TpBusy or Config.AirMove then return end
+	if TpBusy or Config.AirMove or Config.SkyHover then return end
 	local char = LocalPlayer.Character; local hum = char and char:FindFirstChildOfClass("Humanoid"); if not hum then return end
 	if Config.SpeedWalkLoop and math.abs(hum.WalkSpeed - Config.WalkSpeed) > 0.5 then hum.WalkSpeed = Config.WalkSpeed end
 	if Config.JumpBoost then
@@ -1299,7 +1453,9 @@ end
 local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do Config[k] = v end
 	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = false
-	restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
+	restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); cleanupSkyHover()
+	clearHighlightMap(npcHighlights); clearHighlightMap(itemHighlights)
+	syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
 	local char = LocalPlayer.Character; syncGodMode(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum then hum.WalkSpeed = 16; hum.UseJumpPower = true; hum.JumpPower = 50 end
@@ -1477,7 +1633,13 @@ local function buildMonoGUI()
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
 	-- Move
-	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v then restoreNoclip() end end)
+	addToggle(pages.Move, "Sky Hover (Lock Height + Move)", "SkyHover", function(v)
+		if not v then cleanupSkyHover(); restoreNoclip()
+		else cleanupAirMove(); skyAnchorPos = nil end
+	end)
+	addNumberRow(pages.Move, "Sky Hover Studs", "SkyHoverStuds", 10, 300, 15, function() skyAnchorPos = nil end)
+	addNumberRow(pages.Move, "Sky Hover Speed", "SkyHoverSpeed", 16, 180, 10)
+	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v and not Config.SkyHover then restoreNoclip() end end)
 	addToggle(pages.Move, "Air Move (No Touch Ground)", "AirMove", function(v) if not v then cleanupAirMove() end end)
 	addNumberRow(pages.Move, "Air Height", "AirHeight", 2, 40, 2)
 	addNumberRow(pages.Move, "Air Speed", "AirSpeed", 16, 120, 6)
@@ -1500,6 +1662,9 @@ local function buildMonoGUI()
 	addToggle(pages.God, "Strip Smoke / Fog Effects", "StripSmoke", function() syncGodMode(player.Character); task.spawn(stripWorldSmoke) end)
 
 	-- NPC
+	addToggle(pages.NPC, "Highlight NPC in Range", "HighlightNPC", function() updateHighlights() end)
+	addNumberRow(pages.NPC, "Highlight NPC Range", "HighlightNPCRange", 30, 800, 40, function() syncHitbox(); updateHighlights() end)
+	addToggle(pages.NPC, "Show Highlight Range", "ShowHighlightRange", function() syncHitbox() end)
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
 	addToggle(pages.NPC, "Show Kill Range", "ShowKillRange", function() syncHitbox() end)
@@ -1587,6 +1752,8 @@ local function buildMonoGUI()
 
 	-- ESP
 	addToggle(pages.ESP, "ESP Item Drop", "ItemESP", function() updateItemESP() end)
+	addToggle(pages.ESP, "Highlight Item Drop", "HighlightItem", function() updateHighlights() end)
+	addNumberRow(pages.ESP, "Highlight Item Range", "HighlightItemRange", 40, 1200, 60, function() updateHighlights() end)
 	addToggle(pages.ESP, "Effect chữ qua lại", "TextPingPong", function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Text Size", "ESPTextSize", 9, 24, 2, function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Max Dist", "ESPMaxDist", 100, 2500, 150, function() updateItemESP() end)
@@ -1611,7 +1778,11 @@ local function buildMonoGUI()
 	minBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized; body.Visible = not minimized; applyResponsiveSize(); minBtn.Text = minimized and "+" or "-"
 	end)
-	closeBtn.MouseButton1Click:Connect(function() restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); gui:Destroy() end)
+	closeBtn.MouseButton1Click:Connect(function()
+		restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); cleanupSkyHover()
+		clearHighlightMap(npcHighlights); clearHighlightMap(itemHighlights)
+		gui:Destroy()
+	end)
 	selectTab("Main")
 end
 
@@ -1656,6 +1827,10 @@ end)
 task.spawn(function()
 	while task.wait(0.35) do
 		stepRangePickup(); stepKillNPC(); stepStunNPC(); applyMovementStats()
+		if os.clock() - lastHighlightScan > 0.45 then
+			lastHighlightScan = os.clock()
+			updateHighlights()
+		end
 	end
 end)
 
@@ -1674,8 +1849,8 @@ RunService.RenderStepped:Connect(function(dt)
 	updateItemESP(t)
 end)
 
-RunService.Heartbeat:Connect(function()
-	syncHitbox(); stepNoclip(); stepAirMove()
+RunService.Heartbeat:Connect(function(dt)
+	syncHitbox(); stepNoclip(); stepSkyHover(dt); stepAirMove()
 	if Config.NoGroundTP and not TpBusy and FloatAnchorY and os.clock() < FloatUntil then
 		local root = getRoot()
 		if root then
