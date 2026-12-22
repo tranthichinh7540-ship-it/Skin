@@ -52,6 +52,10 @@ local DEFAULTS = {
 	ShowHighlightRange = false,
 	RagdollFloor = false,
 	RagdollKeepFloor = true,
+	RagdollKeyEnabled = true,
+	RagdollKeyCode = "R",
+	GuiToggleKeyCode = "RightShift",
+	ShowFloatingBar = true,
 	VirtualSkin = true,
 	Noclip = false,
 	SpeedWalkLoop = false,
@@ -139,7 +143,10 @@ local godConns = {}
 local lastGodHp = nil
 local uiRefreshFn = nil
 local mapSelectRefreshFn = nil
-local waitingKeybind = false
+local waitingKeybind = nil -- nil | "TP" | "RAGDOLL" | "GUI"
+local guiVisible = true
+local floatingBarRef = nil
+local mainFrameRef = nil
 
 local espFolder = nil
 local espEntries = {}
@@ -600,7 +607,7 @@ local function restoreRagdollFloor()
 			if root and root.Parent then
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.AssemblyAngularVelocity = Vector3.zero
-				root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, ragdollSavedState.yaw or 0, 0)
+				root.CFrame = CFrame.new(root.Position + Vector3.new(0, 1.2, 0)) * CFrame.Angles(0, ragdollSavedState.yaw or 0, 0)
 			end
 		end)
 		ragdollSavedState = nil
@@ -629,21 +636,21 @@ local function stepRagdollFloor()
 	local rp = RaycastParams.new()
 	rp.FilterType = Enum.RaycastFilterType.Exclude
 	rp.FilterDescendantsInstances = { char }
-	local res = Workspace:Raycast(root.Position + Vector3.new(0, 2, 0), Vector3.new(0, -120, 0), rp)
-	local floorY = res and (res.Position.Y + 0.85) or (root.Position.Y - 1.2)
+	local res = Workspace:Raycast(root.Position + Vector3.new(0, 3, 0), Vector3.new(0, -140, 0), rp)
+	local floorY = res and (res.Position.Y + 0.45) or (root.Position.Y - 1.4)
 
 	local _, yaw = root.CFrame:ToEulerAnglesYXZ()
-	local targetCF = CFrame.new(root.Position.X, floorY, root.Position.Z)
+	local faceDownCF = CFrame.new(root.Position.X, floorY, root.Position.Z)
 		* CFrame.Angles(0, yaw, 0)
-		* CFrame.Angles(math.rad(90), 0, 0)
+		* CFrame.Angles(math.rad(-90), 0, 0)
 
 	pcall(function()
 		hum.PlatformStand = true
 		hum.AutoRotate = false
-		if Config.RagdollKeepFloor or root.Position.Y > floorY + 0.25 or math.abs(root.AssemblyLinearVelocity.Y) > 1 then
+		if Config.RagdollKeepFloor or root.Position.Y > floorY + 0.35 or math.abs(root.AssemblyLinearVelocity.Y) > 1.5 then
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
-			root.CFrame = targetCF
+			root.CFrame = faceDownCF
 		end
 	end)
 end
@@ -1300,11 +1307,20 @@ local function applyMovementStats()
 	end
 end
 
+local function syncFloatingBar()
+	if floatingBarRef then floatingBarRef.Visible = Config.ShowFloatingBar end
+end
+
+local function setGuiVisible(vis)
+	guiVisible = vis
+	if mainFrameRef then mainFrameRef.Visible = guiVisible end
+end
+
 local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do Config[k] = v end
-	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = false
+	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = nil
 	restoreNoclip(); restoreStunnedNPCs(); restoreRagdollFloor(); clearNPCHighlights()
-	syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
+	syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP(); syncFloatingBar()
 	local char = LocalPlayer.Character; syncGodMode(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum then hum.WalkSpeed = 16; hum.UseJumpPower = true; hum.JumpPower = 50 end
@@ -1325,28 +1341,102 @@ local function buildMonoGUI()
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = pg
 
+	-- Floating quick bar (PC + Mobile)
+	local bar = Instance.new("Frame")
+	bar.Name = "QuickBar"
+	bar.Size = UDim2.fromOffset(212, 34)
+	bar.Position = UDim2.fromOffset(14, 14)
+	bar.BackgroundColor3 = Color3.fromRGB(16, 16, 16)
+	bar.BorderSizePixel = 0
+	bar.Active = true
+	bar.Parent = gui
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 17)
+	local barStroke = Instance.new("UIStroke", bar)
+	barStroke.Color = Color3.fromRGB(230, 230, 230)
+	barStroke.Thickness = 1
+	floatingBarRef = bar
+
+	local barDrag, barStart, barOrigin = false, nil, nil
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			barDrag = true; barStart = input.Position; barOrigin = bar.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if barDrag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - barStart
+			bar.Position = UDim2.fromOffset(barOrigin.X.Offset + d.X, barOrigin.Y.Offset + d.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then barDrag = false end
+	end)
+
+	local openBtn = Instance.new("TextButton")
+	openBtn.Size = UDim2.new(0.52, -4, 1, -8)
+	openBtn.Position = UDim2.fromOffset(4, 4)
+	openBtn.BackgroundColor3 = Color3.fromRGB(242, 242, 242)
+	openBtn.TextColor3 = Color3.fromRGB(12, 12, 12)
+	openBtn.Font = Enum.Font.GothamBold
+	openBtn.TextSize = 11
+	openBtn.Text = "MENU"
+	openBtn.Parent = bar
+	Instance.new("UICorner", openBtn).CornerRadius = UDim.new(0, 13)
+	openBtn.MouseButton1Click:Connect(function() setGuiVisible(not guiVisible) end)
+
+	local quickRagBtn = Instance.new("TextButton")
+	quickRagBtn.Size = UDim2.new(0.48, -4, 1, -8)
+	quickRagBtn.Position = UDim2.new(0.52, 0, 0, 4)
+	quickRagBtn.Font = Enum.Font.GothamBold
+	quickRagBtn.TextSize = 11
+	quickRagBtn.Parent = bar
+	Instance.new("UICorner", quickRagBtn).CornerRadius = UDim.new(0, 13)
+
+	local refreshers = {}
+	local function paintQuickRag()
+		local on = Config.RagdollFloor
+		quickRagBtn.Text = on and "DOWN: ON" or "DOWN: OFF"
+		quickRagBtn.BackgroundColor3 = on and Color3.fromRGB(242, 242, 242) or Color3.fromRGB(32, 32, 32)
+		quickRagBtn.TextColor3 = on and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(225, 225, 225)
+	end
+	paintQuickRag(); table.insert(refreshers, paintQuickRag)
+	quickRagBtn.MouseButton1Click:Connect(function()
+		Config.RagdollFloor = not Config.RagdollFloor
+		if not Config.RagdollFloor then restoreRagdollFloor() end
+		if uiRefreshFn then uiRefreshFn() end
+	end)
+	syncFloatingBar()
+
 	local minimized = false
 	local main = Instance.new("Frame")
-	main.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+	main.BackgroundColor3 = Color3.fromRGB(13, 13, 13)
 	main.BackgroundTransparency = 0
 	main.BorderSizePixel = 0
 	main.Active = true
 	main.ClipsDescendants = false
 	main.Parent = gui
-	Instance.new("UIStroke", main).Color = Color3.fromRGB(220, 220, 220)
-	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+	mainFrameRef = main
+	local mainStroke = Instance.new("UIStroke", main)
+	mainStroke.Thickness = 1.2
+	local mainStrokeGrad = Instance.new("UIGradient", mainStroke)
+	mainStrokeGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(115, 115, 115)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(245, 245, 245)),
+	})
+	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
 
 	local function applyResponsiveSize()
 		local cam = Workspace.CurrentCamera
 		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 		if minimized then
-			local mw = math.clamp(vp.X - 24, 220, 300)
-			main.Size = UDim2.fromOffset(mw, 40)
+			local mw = math.clamp(vp.X - 24, 230, 310)
+			main.Size = UDim2.fromOffset(mw, 46)
 			main.Position = UDim2.fromOffset(math.floor((vp.X - mw) * 0.5), 14)
 			return
 		end
-		local w = math.clamp(vp.X - 24, 340, 720)
-		local h = math.clamp(vp.Y - 36, 260, 440)
+		local w = math.clamp(vp.X - 24, 350, 740)
+		local h = math.clamp(vp.Y - 36, 280, 460)
 		main.Size = UDim2.fromOffset(w, h)
 		main.Position = UDim2.fromOffset(math.floor((vp.X - w) * 0.5), math.floor((vp.Y - h) * 0.5))
 	end
@@ -1354,30 +1444,78 @@ local function buildMonoGUI()
 	local camRef = Workspace.CurrentCamera
 	if camRef then camRef:GetPropertyChangedSignal("ViewportSize"):Connect(applyResponsiveSize) end
 
-	local top = Instance.new("Frame"); top.Size = UDim2.new(1, 0, 0, 40); top.BackgroundColor3 = Color3.fromRGB(22, 22, 22); top.BorderSizePixel = 0; top.Parent = main
-	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 8)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 46)
+	top.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	top.BorderSizePixel = 0
+	top.Parent = main
+	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 12)
 
-	local iconBox = Instance.new("ImageLabel"); iconBox.Size = UDim2.fromOffset(24, 24); iconBox.Position = UDim2.new(0, 10, 0.5, -12); iconBox.BackgroundColor3 = Color3.fromRGB(32, 32, 32); iconBox.BorderSizePixel = 0; iconBox.Image = TITLE_ICON; iconBox.ScaleType = Enum.ScaleType.Crop; iconBox.Parent = top
-	Instance.new("UICorner", iconBox).CornerRadius = UDim.new(0, 5)
+	local topDivider = Instance.new("Frame")
+	topDivider.Size = UDim2.new(1, -20, 0, 1)
+	topDivider.Position = UDim2.new(0, 10, 1, -1)
+	topDivider.BackgroundColor3 = Color3.fromRGB(46, 46, 46)
+	topDivider.BorderSizePixel = 0
+	topDivider.Parent = top
 
-	local titleHolder = Instance.new("Frame"); titleHolder.Size = UDim2.new(1, -118, 1, 0); titleHolder.Position = UDim2.fromOffset(42, 0); titleHolder.BackgroundTransparency = 1; titleHolder.ClipsDescendants = true; titleHolder.Parent = top
-	local title = Instance.new("TextLabel"); title.Size = UDim2.new(1, 0, 1, 0); title.Position = UDim2.fromOffset(0, 0); title.BackgroundTransparency = 1; title.Text = TITLE_NAME; title.TextColor3 = Color3.fromRGB(255, 255, 255); title.Font = Enum.Font.GothamBold; title.TextSize = 13; title.TextXAlignment = Enum.TextXAlignment.Left; title.TextTruncate = Enum.TextTruncate.AtEnd; title.Parent = titleHolder
+	local iconBox = Instance.new("ImageLabel")
+	iconBox.Size = UDim2.fromOffset(28, 28)
+	iconBox.Position = UDim2.new(0, 12, 0.5, -14)
+	iconBox.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+	iconBox.BorderSizePixel = 0
+	iconBox.Image = TITLE_ICON
+	iconBox.ScaleType = Enum.ScaleType.Crop
+	iconBox.Parent = top
+	Instance.new("UICorner", iconBox).CornerRadius = UDim.new(0, 7)
+
+	local titleHolder = Instance.new("Frame")
+	titleHolder.Size = UDim2.new(1, -132, 1, 0)
+	titleHolder.Position = UDim2.fromOffset(48, 0)
+	titleHolder.BackgroundTransparency = 1
+	titleHolder.ClipsDescendants = true
+	titleHolder.Parent = top
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 1, 0)
+	title.BackgroundTransparency = 1
+	title.Text = TITLE_NAME
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 13
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	title.Parent = titleHolder
 	titleLabelRef = title
 
 	local titleGrad = Instance.new("UIGradient")
 	titleGrad.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(140, 140, 140)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(60, 60, 60)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 150, 150)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(85, 85, 85)),
 	})
 	titleGrad.Parent = title
 	titleGradRef = titleGrad
 
-	local minBtn = Instance.new("TextButton"); minBtn.Size = UDim2.fromOffset(30, 24); minBtn.Position = UDim2.new(1, -72, 0.5, -12); minBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 38); minBtn.TextColor3 = Color3.fromRGB(255, 255, 255); minBtn.Font = Enum.Font.GothamBold; minBtn.TextSize = 13; minBtn.Text = "-"; minBtn.Parent = top
-	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.fromOffset(32, 26)
+	minBtn.Position = UDim2.new(1, -78, 0.5, -13)
+	minBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 34)
+	minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.TextSize = 14
+	minBtn.Text = "-"
+	minBtn.Parent = top
+	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 7)
 
-	local closeBtn = Instance.new("TextButton"); closeBtn.Size = UDim2.fromOffset(30, 24); closeBtn.Position = UDim2.new(1, -36, 0.5, -12); closeBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 38); closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255); closeBtn.Font = Enum.Font.GothamBold; closeBtn.TextSize = 12; closeBtn.Text = "X"; closeBtn.Parent = top
-	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(32, 26)
+	closeBtn.Position = UDim2.new(1, -40, 0.5, -13)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 34)
+	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 12
+	closeBtn.Text = "X"
+	closeBtn.Parent = top
+	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
 
 	local dragging, dragStart, startPos = false, nil, nil
 	top.InputBegan:Connect(function(input)
@@ -1395,14 +1533,39 @@ local function buildMonoGUI()
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
 	end)
 
-	local body = Instance.new("Frame"); body.Size = UDim2.new(1, -16, 1, -52); body.Position = UDim2.fromOffset(8, 46); body.BackgroundTransparency = 1; body.Parent = main
-	local tabBar = Instance.new("ScrollingFrame"); tabBar.Size = UDim2.new(1, 0, 0, 32); tabBar.BackgroundTransparency = 1; tabBar.ScrollBarThickness = 2; tabBar.CanvasSize = UDim2.new(0, 0, 0, 0); tabBar.AutomaticCanvasSize = Enum.AutomaticSize.X; tabBar.Parent = body
-	local tabLayout = Instance.new("UIListLayout"); tabLayout.FillDirection = Enum.FillDirection.Horizontal; tabLayout.Padding = UDim.new(0, 6); tabLayout.Parent = tabBar
+	local body = Instance.new("Frame")
+	body.Size = UDim2.new(1, -20, 1, -60)
+	body.Position = UDim2.fromOffset(10, 54)
+	body.BackgroundTransparency = 1
+	body.Parent = main
+
+	local tabBar = Instance.new("ScrollingFrame")
+	tabBar.Size = UDim2.new(1, 0, 0, 34)
+	tabBar.BackgroundColor3 = Color3.fromRGB(19, 19, 19)
+	tabBar.BorderSizePixel = 0
+	tabBar.ScrollBarThickness = 2
+	tabBar.CanvasSize = UDim2.new(0, 0, 0, 0)
+	tabBar.AutomaticCanvasSize = Enum.AutomaticSize.X
+	tabBar.Parent = body
+	Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 8)
+	local tabPad = Instance.new("UIPadding", tabBar)
+	tabPad.PaddingLeft = UDim.new(0, 4); tabPad.PaddingRight = UDim.new(0, 4); tabPad.PaddingTop = UDim.new(0, 4); tabPad.PaddingBottom = UDim.new(0, 4)
+	local tabLayout = Instance.new("UIListLayout"); tabLayout.FillDirection = Enum.FillDirection.Horizontal; tabLayout.Padding = UDim.new(0, 5); tabLayout.Parent = tabBar
 
 	local pages, tabBtns = {}, {}
 	local function makePage(name)
-		local sf = Instance.new("ScrollingFrame"); sf.Name = name; sf.Size = UDim2.new(1, 0, 1, -40); sf.Position = UDim2.fromOffset(0, 40); sf.BackgroundTransparency = 1; sf.ScrollBarThickness = 4; sf.ScrollBarImageColor3 = Color3.fromRGB(200, 200, 200); sf.CanvasSize = UDim2.new(0, 0, 0, 0); sf.AutomaticCanvasSize = Enum.AutomaticSize.Y; sf.Visible = false; sf.Parent = body
-		local list = Instance.new("UIListLayout"); list.Padding = UDim.new(0, 7); list.Parent = sf
+		local sf = Instance.new("ScrollingFrame")
+		sf.Name = name
+		sf.Size = UDim2.new(1, 0, 1, -44)
+		sf.Position = UDim2.fromOffset(0, 44)
+		sf.BackgroundTransparency = 1
+		sf.ScrollBarThickness = 3
+		sf.ScrollBarImageColor3 = Color3.fromRGB(170, 170, 170)
+		sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+		sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		sf.Visible = false
+		sf.Parent = body
+		local list = Instance.new("UIListLayout"); list.Padding = UDim.new(0, 6); list.Parent = sf
 		return sf
 	end
 
@@ -1410,39 +1573,84 @@ local function buildMonoGUI()
 		for k, p in pairs(pages) do p.Visible = (k == name) end
 		for k, b in pairs(tabBtns) do
 			local active = (k == name)
-			b.BackgroundColor3 = active and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(28, 28, 28)
-			b.TextColor3 = active and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(220, 220, 220)
+			b.BackgroundColor3 = active and Color3.fromRGB(244, 244, 244) or Color3.fromRGB(28, 28, 28)
+			b.TextColor3 = active and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(215, 215, 215)
 		end
 	end
 
 	for _, name in ipairs({ "Main", "Move", "Aim", "God", "NPC", "Map", "ESP", "Skin", "Opt" }) do
-		local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 66, 1, -4); b.BackgroundColor3 = Color3.fromRGB(28, 28, 28); b.TextColor3 = Color3.fromRGB(220, 220, 220); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = name; b.Parent = tabBar
-		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(0, 68, 1, 0)
+		b.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+		b.TextColor3 = Color3.fromRGB(215, 215, 215)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 11
+		b.Text = name
+		b.Parent = tabBar
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 		tabBtns[name] = b; pages[name] = makePage(name)
 		b.MouseButton1Click:Connect(function() selectTab(name) end)
 	end
 
-	local refreshers = {}
 	local function addToggle(parent, label, key, cb)
-		local row = Instance.new("TextButton"); row.Size = UDim2.new(1, -6, 0, 36); row.BackgroundColor3 = Color3.fromRGB(24, 24, 24); row.Text = ""; row.Parent = parent
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
-		local txt = Instance.new("TextLabel"); txt.Size = UDim2.new(1, -78, 1, 0); txt.Position = UDim2.fromOffset(12, 0); txt.BackgroundTransparency = 1; txt.Text = label; txt.TextColor3 = Color3.fromRGB(238, 238, 238); txt.Font = Enum.Font.Gotham; txt.TextSize = 12; txt.TextXAlignment = Enum.TextXAlignment.Left; txt.Parent = row
-		local badge = Instance.new("TextLabel"); badge.Size = UDim2.fromOffset(54, 24); badge.Position = UDim2.new(1, -62, 0.5, -12); badge.Font = Enum.Font.GothamBold; badge.TextSize = 11; badge.Parent = row
-		Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
+		local row = Instance.new("TextButton")
+		row.Size = UDim2.new(1, -6, 0, 38)
+		row.BackgroundColor3 = Color3.fromRGB(21, 21, 21)
+		row.Text = ""
+		row.Parent = parent
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+		local stroke = Instance.new("UIStroke", row); stroke.Color = Color3.fromRGB(38, 38, 38); stroke.Thickness = 1
+
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.new(1, -82, 1, 0)
+		txt.Position = UDim2.fromOffset(12, 0)
+		txt.BackgroundTransparency = 1
+		txt.Text = label
+		txt.TextColor3 = Color3.fromRGB(242, 242, 242)
+		txt.Font = Enum.Font.GothamMedium
+		txt.TextSize = 12
+		txt.TextXAlignment = Enum.TextXAlignment.Left
+		txt.Parent = row
+
+		local pill = Instance.new("Frame")
+		pill.Size = UDim2.fromOffset(48, 24)
+		pill.Position = UDim2.new(1, -60, 0.5, -12)
+		pill.Parent = row
+		Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 12)
+		local knob = Instance.new("Frame")
+		knob.Size = UDim2.fromOffset(18, 18)
+		knob.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+		knob.Parent = pill
+		Instance.new("UICorner", knob).CornerRadius = UDim.new(0, 9)
+
 		local function paint()
 			local st = Config[key]
-			badge.Text = st and "ON" or "OFF"
-			badge.BackgroundColor3 = st and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(42, 42, 42)
-			badge.TextColor3 = st and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
+			pill.BackgroundColor3 = st and Color3.fromRGB(244, 244, 244) or Color3.fromRGB(52, 52, 52)
+			knob.Position = st and UDim2.fromOffset(27, 3) or UDim2.fromOffset(3, 3)
+			knob.BackgroundColor3 = st and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(190, 190, 190)
+			stroke.Color = st and Color3.fromRGB(110, 110, 110) or Color3.fromRGB(38, 38, 38)
 		end
 		paint(); table.insert(refreshers, paint)
 		row.MouseButton1Click:Connect(function() Config[key] = not Config[key]; paint(); if cb then cb(Config[key]) end end)
 	end
 
 	local function addNumberRow(parent, label, key, minVal, maxVal, step, cb)
-		local row = Instance.new("Frame"); row.Size = UDim2.new(1, -6, 0, 36); row.BackgroundColor3 = Color3.fromRGB(24, 24, 24); row.Parent = parent
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
-		local txt = Instance.new("TextLabel"); txt.Size = UDim2.new(1, -132, 1, 0); txt.Position = UDim2.fromOffset(12, 0); txt.BackgroundTransparency = 1; txt.TextColor3 = Color3.fromRGB(238, 238, 238); txt.Font = Enum.Font.Gotham; txt.TextSize = 12; txt.TextXAlignment = Enum.TextXAlignment.Left; txt.Parent = row
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 38)
+		row.BackgroundColor3 = Color3.fromRGB(21, 21, 21)
+		row.Parent = parent
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+		local stroke = Instance.new("UIStroke", row); stroke.Color = Color3.fromRGB(38, 38, 38); stroke.Thickness = 1
+
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.new(1, -134, 1, 0)
+		txt.Position = UDim2.fromOffset(12, 0)
+		txt.BackgroundTransparency = 1
+		txt.TextColor3 = Color3.fromRGB(242, 242, 242)
+		txt.Font = Enum.Font.GothamMedium
+		txt.TextSize = 12
+		txt.TextXAlignment = Enum.TextXAlignment.Left
+		txt.Parent = row
 		local function paint()
 			local val = Config[key]
 			if type(val) == "number" and step < 1 then val = math.floor(val * 10 + 0.5) / 10 end
@@ -1450,8 +1658,16 @@ local function buildMonoGUI()
 		end
 		paint(); table.insert(refreshers, paint)
 		local function makeStepBtn(sym, xOff, delta)
-			local btn = Instance.new("TextButton"); btn.Size = UDim2.fromOffset(54, 24); btn.Position = UDim2.new(1, xOff, 0.5, -12); btn.BackgroundColor3 = Color3.fromRGB(42, 42, 42); btn.TextColor3 = Color3.fromRGB(255, 255, 255); btn.Font = Enum.Font.GothamBold; btn.TextSize = 11; btn.Text = sym; btn.Parent = row
-			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+			local btn = Instance.new("TextButton")
+			btn.Size = UDim2.fromOffset(54, 24)
+			btn.Position = UDim2.new(1, xOff, 0.5, -12)
+			btn.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			btn.Font = Enum.Font.GothamBold
+			btn.TextSize = 11
+			btn.Text = sym
+			btn.Parent = row
+			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 			btn.MouseButton1Click:Connect(function()
 				local nv = math.clamp(Config[key] + delta, minVal, maxVal)
 				if step < 1 then nv = math.floor(nv * 10 + 0.5) / 10 end
@@ -1461,10 +1677,66 @@ local function buildMonoGUI()
 		makeStepBtn("+" .. step, -60, step); makeStepBtn("-" .. step, -118, -step)
 	end
 
+	local function addKeybindRow(parent, label, keyCodeField, keyEnableField, bindTag)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 38)
+		row.BackgroundColor3 = Color3.fromRGB(21, 21, 21)
+		row.Parent = parent
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+		local stroke = Instance.new("UIStroke", row); stroke.Color = Color3.fromRGB(38, 38, 38); stroke.Thickness = 1
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -186, 1, 0)
+		lbl.Position = UDim2.fromOffset(12, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.TextColor3 = Color3.fromRGB(242, 242, 242)
+		lbl.Font = Enum.Font.GothamMedium
+		lbl.TextSize = 12
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = row
+
+		local bindBtn = Instance.new("TextButton")
+		bindBtn.Size = UDim2.fromOffset(112, 24)
+		bindBtn.Position = UDim2.new(1, keyEnableField and -174 or -120, 0.5, -12)
+		bindBtn.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+		bindBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		bindBtn.Font = Enum.Font.GothamBold
+		bindBtn.TextSize = 10
+		bindBtn.Parent = row
+		Instance.new("UICorner", bindBtn).CornerRadius = UDim.new(0, 6)
+
+		local enBtn
+		if keyEnableField then
+			enBtn = Instance.new("TextButton")
+			enBtn.Size = UDim2.fromOffset(52, 24)
+			enBtn.Position = UDim2.new(1, -58, 0.5, -12)
+			enBtn.Font = Enum.Font.GothamBold
+			enBtn.TextSize = 10
+			enBtn.Parent = row
+			Instance.new("UICorner", enBtn).CornerRadius = UDim.new(0, 6)
+		end
+
+		local function paint()
+			lbl.Text = label
+			bindBtn.Text = (waitingKeybind == bindTag) and "Press key..." or ("Key: " .. tostring(Config[keyCodeField]))
+			if enBtn then
+				local on = Config[keyEnableField]
+				enBtn.Text = on and "ON" or "OFF"
+				enBtn.BackgroundColor3 = on and Color3.fromRGB(244, 244, 244) or Color3.fromRGB(42, 42, 42)
+				enBtn.TextColor3 = on and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
+			end
+		end
+		paint(); table.insert(refreshers, paint)
+		bindBtn.MouseButton1Click:Connect(function() waitingKeybind = bindTag; paint(); pushTpLog("Bind " .. bindTag .. "...") end)
+		if enBtn then
+			enBtn.MouseButton1Click:Connect(function() Config[keyEnableField] = not Config[keyEnableField]; paint() end)
+		end
+	end
+
 	-- Main
 	local modes = { "Auto", "Pickup", "Kill" }
-	local modeRow = Instance.new("TextButton"); modeRow.Size = UDim2.new(1, -6, 0, 36); modeRow.BackgroundColor3 = Color3.fromRGB(24, 24, 24); modeRow.TextColor3 = Color3.fromRGB(240, 240, 240); modeRow.Font = Enum.Font.GothamBold; modeRow.TextSize = 12; modeRow.Parent = pages.Main
-	Instance.new("UICorner", modeRow).CornerRadius = UDim.new(0, 5)
+	local modeRow = Instance.new("TextButton"); modeRow.Size = UDim2.new(1, -6, 0, 38); modeRow.BackgroundColor3 = Color3.fromRGB(24, 24, 24); modeRow.TextColor3 = Color3.fromRGB(244, 244, 244); modeRow.Font = Enum.Font.GothamBold; modeRow.TextSize = 12; modeRow.Parent = pages.Main
+	Instance.new("UICorner", modeRow).CornerRadius = UDim.new(0, 8)
 	local function paintMode() modeRow.Text = "Hitbox Mode: " .. Config.HitboxMode end
 	paintMode(); table.insert(refreshers, paintMode)
 	modeRow.MouseButton1Click:Connect(function()
@@ -1478,15 +1750,16 @@ local function buildMonoGUI()
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
 	-- Move
-	addToggle(pages.Move, "Ragdoll Floor (Nằm sát đất)", "RagdollFloor", function(v) if not v then restoreRagdollFloor() end end)
+	addToggle(pages.Move, "Ragdoll Úp Mặt Sát Đất", "RagdollFloor", function(v) if not v then restoreRagdollFloor() end end)
 	addToggle(pages.Move, "Keep Floor Lock", "RagdollKeepFloor")
+	addKeybindRow(pages.Move, "PC Ragdoll Hotkey", "RagdollKeyCode", "RagdollKeyEnabled", "RAGDOLL")
 	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v then restoreNoclip() end end)
 	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 120, 4, function() applyMovementStats() end)
 	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "JumpPower", "JumpPower", 50, 220, 15, function() applyMovementStats() end)
-	local resetMoveBtn = Instance.new("TextButton"); resetMoveBtn.Size = UDim2.new(1, -6, 0, 36); resetMoveBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); resetMoveBtn.TextColor3 = Color3.fromRGB(12, 12, 12); resetMoveBtn.Font = Enum.Font.GothamBold; resetMoveBtn.TextSize = 12; resetMoveBtn.Text = "RESET DEFAULT"; resetMoveBtn.Parent = pages.Move
-	Instance.new("UICorner", resetMoveBtn).CornerRadius = UDim.new(0, 5); resetMoveBtn.MouseButton1Click:Connect(resetDefaults)
+	local resetMoveBtn = Instance.new("TextButton"); resetMoveBtn.Size = UDim2.new(1, -6, 0, 38); resetMoveBtn.BackgroundColor3 = Color3.fromRGB(244, 244, 244); resetMoveBtn.TextColor3 = Color3.fromRGB(12, 12, 12); resetMoveBtn.Font = Enum.Font.GothamBold; resetMoveBtn.TextSize = 12; resetMoveBtn.Text = "RESET DEFAULT"; resetMoveBtn.Parent = pages.Move
+	Instance.new("UICorner", resetMoveBtn).CornerRadius = UDim.new(0, 8); resetMoveBtn.MouseButton1Click:Connect(resetDefaults)
 
 	-- Aim
 	addToggle(pages.Aim, "Aim Assist (PC RMB / Touch)", "AimAssist")
@@ -1509,13 +1782,13 @@ local function buildMonoGUI()
 	addToggle(pages.NPC, "Stun NPC (Freeze Safe)", "StunNPC", function(v) if not v then restoreStunnedNPCs() end end)
 	addNumberRow(pages.NPC, "Stun Range", "StunRange", 10, 600, 20, function() syncHitbox() end)
 	addToggle(pages.NPC, "Show Stun Range", "ShowStunRange", function() syncHitbox() end)
-	local restoreStunBtn = Instance.new("TextButton"); restoreStunBtn.Size = UDim2.new(1, -6, 0, 34); restoreStunBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); restoreStunBtn.TextColor3 = Color3.fromRGB(12, 12, 12); restoreStunBtn.Font = Enum.Font.GothamBold; restoreStunBtn.TextSize = 11; restoreStunBtn.Text = "RESTORE STUNNED NPCS"; restoreStunBtn.Parent = pages.NPC
-	Instance.new("UICorner", restoreStunBtn).CornerRadius = UDim.new(0, 5); restoreStunBtn.MouseButton1Click:Connect(restoreStunnedNPCs)
+	local restoreStunBtn = Instance.new("TextButton"); restoreStunBtn.Size = UDim2.new(1, -6, 0, 36); restoreStunBtn.BackgroundColor3 = Color3.fromRGB(244, 244, 244); restoreStunBtn.TextColor3 = Color3.fromRGB(12, 12, 12); restoreStunBtn.Font = Enum.Font.GothamBold; restoreStunBtn.TextSize = 11; restoreStunBtn.Text = "RESTORE STUNNED NPCS"; restoreStunBtn.Parent = pages.NPC
+	Instance.new("UICorner", restoreStunBtn).CornerRadius = UDim.new(0, 8); restoreStunBtn.MouseButton1Click:Connect(restoreStunnedNPCs)
 
 	-- Map
 	local tpModes = { "Instant", "Soft", "Hop" }
-	local tpModeBtn = Instance.new("TextButton"); tpModeBtn.Size = UDim2.new(1, -6, 0, 34); tpModeBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); tpModeBtn.TextColor3 = Color3.fromRGB(12, 12, 12); tpModeBtn.Font = Enum.Font.GothamBold; tpModeBtn.TextSize = 12; tpModeBtn.Parent = pages.Map
-	Instance.new("UICorner", tpModeBtn).CornerRadius = UDim.new(0, 5)
+	local tpModeBtn = Instance.new("TextButton"); tpModeBtn.Size = UDim2.new(1, -6, 0, 36); tpModeBtn.BackgroundColor3 = Color3.fromRGB(244, 244, 244); tpModeBtn.TextColor3 = Color3.fromRGB(12, 12, 12); tpModeBtn.Font = Enum.Font.GothamBold; tpModeBtn.TextSize = 12; tpModeBtn.Parent = pages.Map
+	Instance.new("UICorner", tpModeBtn).CornerRadius = UDim.new(0, 8)
 	local function paintTpMode() tpModeBtn.Text = "TP Mode: " .. Config.TPMode end
 	paintTpMode(); table.insert(refreshers, paintTpMode)
 	tpModeBtn.MouseButton1Click:Connect(function()
@@ -1523,27 +1796,7 @@ local function buildMonoGUI()
 		Config.TPMode = tpModes[(idx % #tpModes) + 1]; paintTpMode()
 	end)
 
-	local hotkeyBar = Instance.new("Frame"); hotkeyBar.Size = UDim2.new(1, -6, 0, 38); hotkeyBar.BackgroundColor3 = Color3.fromRGB(24, 24, 24); hotkeyBar.Parent = pages.Map
-	Instance.new("UICorner", hotkeyBar).CornerRadius = UDim.new(0, 5)
-	local hotkeyInfo = Instance.new("TextLabel"); hotkeyInfo.Size = UDim2.new(1, -216, 1, 0); hotkeyInfo.Position = UDim2.fromOffset(10, 0); hotkeyInfo.BackgroundTransparency = 1; hotkeyInfo.TextColor3 = Color3.fromRGB(240, 240, 240); hotkeyInfo.Font = Enum.Font.GothamBold; hotkeyInfo.TextSize = 11; hotkeyInfo.TextXAlignment = Enum.TextXAlignment.Left; hotkeyInfo.TextTruncate = Enum.TextTruncate.AtEnd; hotkeyInfo.Parent = hotkeyBar
-	local setKeyBtn = Instance.new("TextButton"); setKeyBtn.Size = UDim2.fromOffset(72, 26); setKeyBtn.Position = UDim2.new(1, -204, 0.5, -13); setKeyBtn.BackgroundColor3 = Color3.fromRGB(42, 42, 42); setKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255); setKeyBtn.Font = Enum.Font.GothamBold; setKeyBtn.TextSize = 10; setKeyBtn.Text = "Set Key"; setKeyBtn.Parent = hotkeyBar
-	Instance.new("UICorner", setKeyBtn).CornerRadius = UDim.new(0, 4)
-	local tpSelBtn = Instance.new("TextButton"); tpSelBtn.Size = UDim2.fromOffset(62, 26); tpSelBtn.Position = UDim2.new(1, -126, 0.5, -13); tpSelBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); tpSelBtn.TextColor3 = Color3.fromRGB(12, 12, 12); tpSelBtn.Font = Enum.Font.GothamBold; tpSelBtn.TextSize = 10; tpSelBtn.Text = "TP Sel"; tpSelBtn.Parent = hotkeyBar
-	Instance.new("UICorner", tpSelBtn).CornerRadius = UDim.new(0, 4); tpSelBtn.MouseButton1Click:Connect(function() teleportSelectedMap("Btn") end)
-	local keyToggleBtn = Instance.new("TextButton"); keyToggleBtn.Size = UDim2.fromOffset(54, 26); keyToggleBtn.Position = UDim2.new(1, -58, 0.5, -13); keyToggleBtn.Font = Enum.Font.GothamBold; keyToggleBtn.TextSize = 10; keyToggleBtn.Parent = hotkeyBar
-	Instance.new("UICorner", keyToggleBtn).CornerRadius = UDim.new(0, 4)
-
-	local function paintHotkeyBar()
-		local m = SAVED_MAPS[math.clamp(tonumber(Config.SelectedMapIdx) or 1, 1, #SAVED_MAPS)]
-		hotkeyInfo.Text = string.format("Sel: %s | Key: %s", m and m.name or "None", waitingKeybind and "..." or tostring(Config.TPHotkeyCode))
-		keyToggleBtn.Text = Config.TPHotkeyEnabled and "ON" or "OFF"
-		keyToggleBtn.BackgroundColor3 = Config.TPHotkeyEnabled and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(42, 42, 42)
-		keyToggleBtn.TextColor3 = Config.TPHotkeyEnabled and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(185, 185, 185)
-	end
-	paintHotkeyBar(); table.insert(refreshers, paintHotkeyBar)
-	keyToggleBtn.MouseButton1Click:Connect(function() Config.TPHotkeyEnabled = not Config.TPHotkeyEnabled; paintHotkeyBar(); pushTpLog("Hotkey " .. (Config.TPHotkeyEnabled and "ON" or "OFF")) end)
-	setKeyBtn.MouseButton1Click:Connect(function() waitingKeybind = true; paintHotkeyBar(); pushTpLog("Press any key for TP...") end)
-
+	addKeybindRow(pages.Map, "Map TP Hotkey", "TPHotkeyCode", "TPHotkeyEnabled", "TP")
 	addToggle(pages.Map, "Pulse Random Player Tool on TP", "PulseEquipTP")
 	addToggle(pages.Map, "No-Ground TP (Air Grace)", "NoGroundTP")
 	addNumberRow(pages.Map, "Float Grace (x0.1s)", "TPFloatSec", 0.2, 1.5, 0.1)
@@ -1553,38 +1806,37 @@ local function buildMonoGUI()
 	local function refreshMapSelectionUI()
 		for idx, pack in ipairs(mapSelButtons) do
 			local active = (Config.SelectedMapIdx == idx)
-			pack.selBtn.BackgroundColor3 = active and Color3.fromRGB(240, 240, 240) or Color3.fromRGB(42, 42, 42)
+			pack.selBtn.BackgroundColor3 = active and Color3.fromRGB(244, 244, 244) or Color3.fromRGB(42, 42, 42)
 			pack.selBtn.TextColor3 = active and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(230, 230, 230)
 			pack.selBtn.Text = active and "Selected" or "Sel"
-			pack.row.BackgroundColor3 = active and Color3.fromRGB(34, 34, 34) or Color3.fromRGB(24, 24, 24)
+			pack.row.BackgroundColor3 = active and Color3.fromRGB(32, 32, 32) or Color3.fromRGB(21, 21, 21)
 		end
-		paintHotkeyBar()
 	end
 	mapSelectRefreshFn = refreshMapSelectionUI
 
 	for idx, m in ipairs(SAVED_MAPS) do
-		local row = Instance.new("Frame"); row.Size = UDim2.new(1, -6, 0, 38); row.BackgroundColor3 = Color3.fromRGB(24, 24, 24); row.Parent = pages.Map
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+		local row = Instance.new("Frame"); row.Size = UDim2.new(1, -6, 0, 38); row.BackgroundColor3 = Color3.fromRGB(21, 21, 21); row.Parent = pages.Map
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
 		local st = Instance.new("UIStroke", row); st.Thickness = 1
 		local sg = Instance.new("UIGradient", st); sg.Color = buildColorSequence(m.colors)
 		local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(1, -144, 1, 0); lbl.Position = UDim2.fromOffset(10, 0); lbl.BackgroundTransparency = 1; lbl.Text = m.name; lbl.TextColor3 = Color3.fromRGB(255, 255, 255); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 11; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.TextTruncate = Enum.TextTruncate.AtEnd; lbl.Parent = row
 		local selBtn = Instance.new("TextButton"); selBtn.Size = UDim2.fromOffset(74, 26); selBtn.Position = UDim2.new(1, -134, 0.5, -13); selBtn.Font = Enum.Font.GothamBold; selBtn.TextSize = 10; selBtn.Parent = row
-		Instance.new("UICorner", selBtn).CornerRadius = UDim.new(0, 4)
-		local btn = Instance.new("TextButton"); btn.Size = UDim2.fromOffset(48, 26); btn.Position = UDim2.new(1, -54, 0.5, -13); btn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); btn.TextColor3 = Color3.fromRGB(12, 12, 12); btn.Font = Enum.Font.GothamBold; btn.TextSize = 10; btn.Text = "TP"; btn.Parent = row
-		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+		Instance.new("UICorner", selBtn).CornerRadius = UDim.new(0, 6)
+		local btn = Instance.new("TextButton"); btn.Size = UDim2.fromOffset(48, 26); btn.Position = UDim2.new(1, -54, 0.5, -13); btn.BackgroundColor3 = Color3.fromRGB(244, 244, 244); btn.TextColor3 = Color3.fromRGB(12, 12, 12); btn.Font = Enum.Font.GothamBold; btn.TextSize = 10; btn.Text = "TP"; btn.Parent = row
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 		table.insert(mapSelButtons, { row = row, selBtn = selBtn })
 		selBtn.MouseButton1Click:Connect(function() Config.SelectedMapIdx = idx; refreshMapSelectionUI(); pushTpLog("Selected " .. m.name) end)
 		btn.MouseButton1Click:Connect(function() Config.SelectedMapIdx = idx; refreshMapSelectionUI(); task.spawn(teleportBypass, m.cframe, m.name) end)
 	end
 	refreshMapSelectionUI()
 
-	local logBox = Instance.new("Frame"); logBox.Size = UDim2.new(1, -6, 0, 126); logBox.BackgroundColor3 = Color3.fromRGB(22, 22, 22); logBox.Parent = pages.Map
-	Instance.new("UICorner", logBox).CornerRadius = UDim.new(0, 5)
+	local logBox = Instance.new("Frame"); logBox.Size = UDim2.new(1, -6, 0, 126); logBox.BackgroundColor3 = Color3.fromRGB(21, 21, 21); logBox.Parent = pages.Map
+	Instance.new("UICorner", logBox).CornerRadius = UDim.new(0, 8)
 	logStatusRef = Instance.new("TextLabel"); logStatusRef.Size = UDim2.new(1, -112, 0, 26); logStatusRef.Position = UDim2.fromOffset(8, 2); logStatusRef.BackgroundTransparency = 1; logStatusRef.Text = "TP Log"; logStatusRef.TextColor3 = Color3.fromRGB(210, 210, 210); logStatusRef.Font = Enum.Font.Code; logStatusRef.TextSize = 10; logStatusRef.TextXAlignment = Enum.TextXAlignment.Left; logStatusRef.Parent = logBox
 	local copyLogBtn = Instance.new("TextButton"); copyLogBtn.Size = UDim2.fromOffset(48, 20); copyLogBtn.Position = UDim2.new(1, -104, 0, 5); copyLogBtn.BackgroundColor3 = Color3.fromRGB(42, 42, 42); copyLogBtn.TextColor3 = Color3.fromRGB(255, 255, 255); copyLogBtn.Font = Enum.Font.GothamBold; copyLogBtn.TextSize = 10; copyLogBtn.Text = "Copy"; copyLogBtn.Parent = logBox
-	Instance.new("UICorner", copyLogBtn).CornerRadius = UDim.new(0, 4); copyLogBtn.MouseButton1Click:Connect(copyTpLogs)
+	Instance.new("UICorner", copyLogBtn).CornerRadius = UDim.new(0, 5); copyLogBtn.MouseButton1Click:Connect(copyTpLogs)
 	local clearLogBtn = Instance.new("TextButton"); clearLogBtn.Size = UDim2.fromOffset(48, 20); clearLogBtn.Position = UDim2.new(1, -52, 0, 5); clearLogBtn.BackgroundColor3 = Color3.fromRGB(42, 42, 42); clearLogBtn.TextColor3 = Color3.fromRGB(255, 255, 255); clearLogBtn.Font = Enum.Font.GothamBold; clearLogBtn.TextSize = 10; clearLogBtn.Text = "Clr"; clearLogBtn.Parent = logBox
-	Instance.new("UICorner", clearLogBtn).CornerRadius = UDim.new(0, 4); clearLogBtn.MouseButton1Click:Connect(function() table.clear(tpLogs); pushTpLog("Cleared") end)
+	Instance.new("UICorner", clearLogBtn).CornerRadius = UDim.new(0, 5); clearLogBtn.MouseButton1Click:Connect(function() table.clear(tpLogs); pushTpLog("Cleared") end)
 	logListRef = Instance.new("ScrollingFrame"); logListRef.Size = UDim2.new(1, -10, 1, -34); logListRef.Position = UDim2.fromOffset(5, 30); logListRef.BackgroundTransparency = 1; logListRef.ScrollBarThickness = 3; logListRef.CanvasSize = UDim2.new(0, 0, 0, 0); logListRef.AutomaticCanvasSize = Enum.AutomaticSize.Y; logListRef.Parent = logBox
 	local logLayout = Instance.new("UIListLayout"); logLayout.SortOrder = Enum.SortOrder.LayoutOrder; logLayout.Parent = logListRef
 
@@ -1593,8 +1845,8 @@ local function buildMonoGUI()
 	addToggle(pages.ESP, "Effect chữ qua lại", "TextPingPong", function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Text Size", "ESPTextSize", 9, 24, 2, function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Max Dist", "ESPMaxDist", 100, 2500, 150, function() updateItemESP() end)
-	local gradBtn = Instance.new("TextButton"); gradBtn.Size = UDim2.new(1, -6, 0, 36); gradBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 24); gradBtn.TextColor3 = Color3.fromRGB(240, 240, 240); gradBtn.Font = Enum.Font.GothamBold; gradBtn.TextSize = 12; gradBtn.Parent = pages.ESP
-	Instance.new("UICorner", gradBtn).CornerRadius = UDim.new(0, 5)
+	local gradBtn = Instance.new("TextButton"); gradBtn.Size = UDim2.new(1, -6, 0, 38); gradBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 24); gradBtn.TextColor3 = Color3.fromRGB(244, 244, 244); gradBtn.Font = Enum.Font.GothamBold; gradBtn.TextSize = 12; gradBtn.Parent = pages.ESP
+	Instance.new("UICorner", gradBtn).CornerRadius = UDim.new(0, 8)
 	local function paintGrad() local p = GRADIENT_PRESETS[Config.ESPGradientIdx] or GRADIENT_PRESETS[1]; gradBtn.Text = "Gradient: " .. p.name end
 	paintGrad(); table.insert(refreshers, paintGrad)
 	gradBtn.MouseButton1Click:Connect(function() Config.ESPGradientIdx = (Config.ESPGradientIdx % #GRADIENT_PRESETS) + 1; paintGrad(); updateItemESP() end)
@@ -1606,6 +1858,8 @@ local function buildMonoGUI()
 	end)
 
 	-- Opt
+	addKeybindRow(pages.Opt, "PC GUI Toggle Hotkey", "GuiToggleKeyCode", nil, "GUI")
+	addToggle(pages.Opt, "Floating Quick Bar", "ShowFloatingBar", function() syncFloatingBar() end)
 	addToggle(pages.Opt, "Fix Lag (Low FX / Shadows)", "FixLag", function(v) applyFixLag(v) end)
 	addToggle(pages.Opt, "Hide Connect / Ping Popups", "HideConnect", function() syncHideConnect() end)
 
@@ -1624,13 +1878,31 @@ end
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 	if waitingKeybind then
-		waitingKeybind = false; local codeName = input.KeyCode.Name
-		if codeName ~= "Unknown" then Config.TPHotkeyCode = codeName; pushTpLog("TP Hotkey -> " .. codeName) end
-		if mapSelectRefreshFn then mapSelectRefreshFn() end
+		local mode = waitingKeybind
+		waitingKeybind = nil
+		local codeName = input.KeyCode.Name
+		if codeName ~= "Unknown" then
+			if mode == "TP" then Config.TPHotkeyCode = codeName
+			elseif mode == "RAGDOLL" then Config.RagdollKeyCode = codeName
+			elseif mode == "GUI" then Config.GuiToggleKeyCode = codeName
+			end
+			pushTpLog(mode .. " Key -> " .. codeName)
+		end
+		if uiRefreshFn then uiRefreshFn() end
 		return
 	end
 	if gameProcessed or UserInputService:GetFocusedTextBox() then return end
-	if Config.TPHotkeyEnabled and not TpBusy and input.KeyCode.Name == tostring(Config.TPHotkeyCode) then teleportSelectedMap("Key") end
+	local code = input.KeyCode.Name
+	if code == tostring(Config.GuiToggleKeyCode) then
+		setGuiVisible(not guiVisible)
+	elseif Config.RagdollKeyEnabled and code == tostring(Config.RagdollKeyCode) then
+		Config.RagdollFloor = not Config.RagdollFloor
+		if not Config.RagdollFloor then restoreRagdollFloor() end
+		if uiRefreshFn then uiRefreshFn() end
+		pushTpLog("Ragdoll -> " .. (Config.RagdollFloor and "ON" or "OFF"))
+	elseif Config.TPHotkeyEnabled and not TpBusy and code == tostring(Config.TPHotkeyCode) then
+		teleportSelectedMap("Key")
+	end
 end)
 
 local okGui, errGui = pcall(buildMonoGUI)
