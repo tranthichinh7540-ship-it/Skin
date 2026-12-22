@@ -37,8 +37,6 @@ local SAVED_MAPS = {
 local DEFAULTS = {
 	InstantPP = false,
 	AutoPresent = false,
-	AutoMorphChara = true,
-	MorphKeyword = "chara",
 	RangePickup = false,
 	PickupRange = 120,
 	ShowHitbox = false,
@@ -52,20 +50,14 @@ local DEFAULTS = {
 	HighlightNPC = false,
 	HighlightNPCRange = 160,
 	ShowHighlightRange = false,
-	HighlightItem = false,
-	HighlightItemRange = 220,
+	RagdollFloor = false,
+	RagdollKeepFloor = true,
 	VirtualSkin = true,
 	Noclip = false,
 	SpeedWalkLoop = false,
 	WalkSpeed = 24,
 	JumpBoost = false,
 	JumpPower = 65,
-	AirMove = false,
-	AirHeight = 8,
-	AirSpeed = 36,
-	SkyHover = false,
-	SkyHoverStuds = 45,
-	SkyHoverSpeed = 40,
 	AimAssist = false,
 	AimFOV = 160,
 	AimSmooth = 0.25,
@@ -124,11 +116,12 @@ local StunnedNPCCache = {}
 local KillCooldownCache = {}
 
 local npcHighlights = {}
-local itemHighlights = {}
 local lastHighlightScan = 0
 
+local ragdollActive = false
+local ragdollSavedState = nil
+
 local Busy = false
-local MorphBusy = false
 local TpBusy = false
 local TpCooldownUntil = 0
 local FloatUntil = 0
@@ -136,15 +129,6 @@ local FloatAnchorY = nil
 local SavedPartCollide = {}
 local NoclipSavedCollide = {}
 local tpGen = 0
-
-local airBV = nil
-local airBG = nil
-local airAnchorY = nil
-
-local skyBP = nil
-local skyBG = nil
-local skyAnchorPos = nil
-local skySavedGravity = nil
 
 local cachedShirtTpl, cachedPantsTpl
 local activeGen = 0
@@ -590,7 +574,7 @@ local function stepNoclip()
 	if TpBusy then return end
 	local char = LocalPlayer.Character
 	if not char then return end
-	if not Config.Noclip and not Config.SkyHover then
+	if not Config.Noclip then
 		if next(NoclipSavedCollide) ~= nil then restoreNoclip() end
 		return
 	end
@@ -602,131 +586,71 @@ local function stepNoclip()
 	end
 end
 
-local function cleanupAirMove()
-	if airBV then pcall(function() airBV:Destroy() end); airBV = nil end
-	if airBG then pcall(function() airBG:Destroy() end); airBG = nil end
-	airAnchorY = nil
-end
-
-local function cleanupSkyHover()
-	if skyBP then pcall(function() skyBP:Destroy() end); skyBP = nil end
-	if skyBG then pcall(function() skyBG:Destroy() end); skyBG = nil end
-	skyAnchorPos = nil
-	if skySavedGravity ~= nil then
-		pcall(function() Workspace.Gravity = skySavedGravity end)
-		skySavedGravity = nil
+local function restoreRagdollFloor()
+	ragdollActive = false
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if ragdollSavedState then
+		pcall(function()
+			if hum and hum.Parent then
+				hum.PlatformStand = ragdollSavedState.platformStand or false
+				hum.AutoRotate = ragdollSavedState.autoRotate ~= false
+			end
+			if root and root.Parent then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, ragdollSavedState.yaw or 0, 0)
+			end
+		end)
+		ragdollSavedState = nil
 	end
 end
 
-local function stepSkyHover(dt)
+local function stepRagdollFloor()
 	local char = LocalPlayer.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not Config.SkyHover or not char or not root or not hum or TpBusy then
-		cleanupSkyHover()
+	if not Config.RagdollFloor or not char or not root or not hum or TpBusy then
+		if ragdollActive then restoreRagdollFloor() end
 		return
 	end
 
-	if skySavedGravity == nil then
-		skySavedGravity = Workspace.Gravity
+	if not ragdollSavedState then
+		local _, yaw = root.CFrame:ToEulerAnglesYXZ()
+		ragdollSavedState = {
+			platformStand = hum.PlatformStand,
+			autoRotate = hum.AutoRotate,
+			yaw = yaw,
+		}
 	end
-	pcall(function() Workspace.Gravity = 0 end)
+	ragdollActive = true
 
-	if not skyBP or skyBP.Parent ~= root then
-		cleanupSkyHover()
-		skySavedGravity = Workspace.Gravity
-		pcall(function() Workspace.Gravity = 0 end)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { char }
+	local res = Workspace:Raycast(root.Position + Vector3.new(0, 2, 0), Vector3.new(0, -120, 0), rp)
+	local floorY = res and (res.Position.Y + 0.85) or (root.Position.Y - 1.2)
 
-		local rp = RaycastParams.new()
-		rp.FilterType = Enum.RaycastFilterType.Exclude
-		rp.FilterDescendantsInstances = { char }
-		local res = Workspace:Raycast(root.Position, Vector3.new(0, -500, 0), rp)
-		local baseY = res and res.Position.Y or root.Position.Y
-		local targetY = math.max(root.Position.Y, baseY + Config.SkyHoverStuds)
-		skyAnchorPos = Vector3.new(root.Position.X, targetY, root.Position.Z)
-
-		skyBP = Instance.new("BodyPosition")
-		skyBP.Name = "TrueSkyHoverPos"
-		skyBP.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-		skyBP.P = 12000
-		skyBP.D = 900
-		skyBP.Position = skyAnchorPos
-		skyBP.Parent = root
-
-		skyBG = Instance.new("BodyGyro")
-		skyBG.Name = "TrueSkyHoverGyro"
-		skyBG.MaxTorque = Vector3.new(1e5, 0, 1e5)
-		skyBG.P = 3000
-		skyBG.CFrame = root.CFrame
-		skyBG.Parent = root
-	end
-
-	if not skyAnchorPos then skyAnchorPos = root.Position end
-
-	local moveDir = hum.MoveDirection
-	local horizVel = Vector3.new(moveDir.X, 0, moveDir.Z)
-	if horizVel.Magnitude > 0.01 then
-		horizVel = horizVel.Unit * Config.SkyHoverSpeed
-		skyAnchorPos = skyAnchorPos + horizVel * math.clamp(dt or 0.016, 0, 0.1)
-	end
-
-	if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
-		skyAnchorPos = skyAnchorPos + Vector3.new(0, Config.SkyHoverSpeed * 0.75 * math.clamp(dt or 0.016, 0, 0.1), 0)
-	elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
-		skyAnchorPos = skyAnchorPos - Vector3.new(0, Config.SkyHoverSpeed * 0.75 * math.clamp(dt or 0.016, 0, 0.1), 0)
-	end
-
-	skyBP.Position = skyAnchorPos
-
-	local cam = Workspace.CurrentCamera
-	local flatLook = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.zero
-	if flatLook.Magnitude > 0.01 then
-		skyBG.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook.Unit)
-	end
+	local _, yaw = root.CFrame:ToEulerAnglesYXZ()
+	local targetCF = CFrame.new(root.Position.X, floorY, root.Position.Z)
+		* CFrame.Angles(0, yaw, 0)
+		* CFrame.Angles(math.rad(90), 0, 0)
 
 	pcall(function()
-		hum.PlatformStand = false
-		if hum:GetState() == Enum.HumanoidStateType.Freefall then
-			hum:ChangeState(Enum.HumanoidStateType.Running)
+		hum.PlatformStand = true
+		hum.AutoRotate = false
+		if Config.RagdollKeepFloor or root.Position.Y > floorY + 0.25 or math.abs(root.AssemblyLinearVelocity.Y) > 1 then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = targetCF
 		end
 	end)
 end
 
-local function stepAirMove()
-	if Config.SkyHover then cleanupAirMove(); return end
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not Config.AirMove or not char or not root or not hum or TpBusy then cleanupAirMove(); return end
-	if not airBV or airBV.Parent ~= root then
-		cleanupAirMove()
-		airBV = Instance.new("BodyVelocity"); airBV.Name = "TrueAirVel"; airBV.MaxForce = Vector3.new(1e5, 1e5, 1e5); airBV.Velocity = Vector3.zero; airBV.Parent = root
-		airBG = Instance.new("BodyGyro"); airBG.Name = "TrueAirGyro"; airBG.MaxTorque = Vector3.new(1e5, 0, 1e5); airBG.P = 3000; airBG.CFrame = root.CFrame; airBG.Parent = root
-	end
-	local cam = Workspace.CurrentCamera
-	local flatLook = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.zero
-	if flatLook.Magnitude > 0.01 then airBG.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook.Unit) end
-	local vert = 0
-	if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
-		vert = Config.AirSpeed * 0.75; airAnchorY = nil
-	elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then
-		vert = -Config.AirSpeed * 0.75; airAnchorY = nil
-	else
-		if not airAnchorY then
-			local rp = RaycastParams.new(); rp.FilterType = Enum.RaycastFilterType.Exclude; rp.FilterDescendantsInstances = { char }
-			local res = Workspace:Raycast(root.Position, Vector3.new(0, -120, 0), rp)
-			airAnchorY = math.max(root.Position.Y, res and (res.Position.Y + Config.AirHeight) or root.Position.Y)
-		end
-		vert = math.clamp((airAnchorY - root.Position.Y) * 7, -Config.AirSpeed * 0.7, Config.AirSpeed * 0.7)
-	end
-	local moveDir = hum.MoveDirection
-	airBV.Velocity = Vector3.new(moveDir.X * Config.AirSpeed, vert, moveDir.Z * Config.AirSpeed)
-	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Flying) end)
-end
-
 player.CharacterAdded:Connect(function(char)
-	airAnchorY = nil
-	cleanupSkyHover()
+	ragdollActive = false
+	ragdollSavedState = nil
 	table.clear(NoclipSavedCollide)
 	clearConns()
 	cleanupVirtualSkin(char)
@@ -848,27 +772,6 @@ local function getPresents()
 	return list
 end
 
-local function findCharaMorphPart()
-	local kw = string.lower(Config.MorphKeyword or "chara")
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("BasePart") then
-			local low = string.lower(obj.Name)
-			local parentLow = obj.Parent and string.lower(obj.Parent.Name) or ""
-			if (string.find(low, kw, 1, true) or string.find(parentLow, kw, 1, true))
-				and (string.find(low, "morph", 1, true) or string.find(parentLow, "morph", 1, true) or string.find(low, "pad", 1, true) or string.find(low, "button", 1, true) or obj:FindFirstChildOfClass("TouchTransmitter")) then
-				return obj
-			end
-		end
-	end
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("Model") and string.find(string.lower(obj.Name), kw, 1, true) then
-			local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
-			if p then return p end
-		end
-	end
-	return nil
-end
-
 local function makeSphere(name, color, trans)
 	local p = Instance.new("Part")
 	p.Name = name
@@ -935,77 +838,42 @@ local function syncHitbox()
 	end
 end
 
-local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
-
-local function isDropCandidate(obj)
-	if obj:IsA("ProximityPrompt") then
-		local p = obj.Parent
-		if p and not Players:GetPlayerFromCharacter(p:FindFirstAncestorOfClass("Model")) then return p end
-		return nil
-	end
-	if (obj:IsA("BasePart") or obj:IsA("Model")) and not Players:GetPlayerFromCharacter(obj:FindFirstAncestorOfClass("Model")) then
-		local low = string.lower(obj.Name)
-		for _, k in ipairs(ITEM_KEYWORDS) do if string.find(low, k, 1, true) then return obj end end
-	end
-	return nil
-end
-
-local function clearHighlightMap(map)
-	for obj, hl in pairs(map) do
+local function clearNPCHighlights()
+	for obj, hl in pairs(npcHighlights) do
 		if hl then pcall(function() hl:Destroy() end) end
-		map[obj] = nil
+		npcHighlights[obj] = nil
 	end
 end
 
-local function makeHighlight(adornee, fillColor, outlineColor, fillTrans)
-	local hl = Instance.new("Highlight")
-	hl.Name = "TrueMonoHighlight"
-	hl.Adornee = adornee
-	hl.FillColor = fillColor
-	hl.OutlineColor = outlineColor
-	hl.FillTransparency = fillTrans
-	hl.OutlineTransparency = 0
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = adornee
-	return hl
-end
-
-local function updateHighlights()
+local function updateNPCHighlights()
 	local root = getRoot()
 	local myChar = LocalPlayer.Character
 
 	if not Config.HighlightNPC or not root then
-		clearHighlightMap(npcHighlights)
+		clearNPCHighlights()
+		return
 	end
-	if not Config.HighlightItem or not root then
-		clearHighlightMap(itemHighlights)
-	end
-	if (not Config.HighlightNPC and not Config.HighlightItem) or not root then return end
 
-	local activeNPCs, activeItems = {}, {}
+	local activeNPCs = {}
 	local scanned = 0
 	for _, d in ipairs(Workspace:GetDescendants()) do
-		if scanned >= 350 then break end
-		if Config.HighlightNPC and isNPCModel(d, myChar) then
+		if scanned >= 250 then break end
+		if isNPCModel(d, myChar) then
 			local anchor = getNPCAnchorPart(d)
 			if anchor and (anchor.Position - root.Position).Magnitude <= Config.HighlightNPCRange then
 				activeNPCs[d] = true
 				scanned = scanned + 1
 				if not npcHighlights[d] or not npcHighlights[d].Parent then
-					npcHighlights[d] = makeHighlight(d, Color3.fromRGB(240, 240, 240), Color3.fromRGB(255, 255, 255), 0.68)
-				end
-			end
-		end
-		if Config.HighlightItem then
-			local target = isDropCandidate(d)
-			if target and (target:IsA("Model") or target:IsA("BasePart")) then
-				local pos = getPos(target)
-				if pos and (pos - root.Position).Magnitude <= Config.HighlightItemRange then
-					activeItems[target] = true
-					scanned = scanned + 1
-					if not itemHighlights[target] or not itemHighlights[target].Parent then
-						itemHighlights[target] = makeHighlight(target, Color3.fromRGB(190, 235, 255), Color3.fromRGB(255, 255, 255), 0.62)
-					end
+					local hl = Instance.new("Highlight")
+					hl.Name = "TrueNPCHighlight"
+					hl.Adornee = d
+					hl.FillColor = Color3.fromRGB(240, 240, 240)
+					hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+					hl.FillTransparency = 0.68
+					hl.OutlineTransparency = 0
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.Parent = d
+					npcHighlights[d] = hl
 				end
 			end
 		end
@@ -1015,12 +883,6 @@ local function updateHighlights()
 		if not activeNPCs[obj] or not obj.Parent then
 			if hl then pcall(function() hl:Destroy() end) end
 			npcHighlights[obj] = nil
-		end
-	end
-	for obj, hl in pairs(itemHighlights) do
-		if not activeItems[obj] or not obj.Parent then
-			if hl then pcall(function() hl:Destroy() end) end
-			itemHighlights[obj] = nil
 		end
 	end
 end
@@ -1227,8 +1089,6 @@ local function teleportBypass(cf, label)
 	if TpBusy or os.clock() < TpCooldownUntil then return end
 	TpBusy = true; TpCooldownUntil = os.clock() + 0.16; tpGen = tpGen + 1
 	local gen = tpGen
-	if Config.AirMove then cleanupAirMove() end
-	if Config.SkyHover then cleanupSkyHover() end
 	local mode = Config.TPMode or "Instant"
 	local origin = root.CFrame; local targetCF = cf * CFrame.new(0, 2.5, 0); local targetPos = targetCF.Position
 	local dist = (targetPos - origin.Position).Magnitude; local nameLabel = label or "Map"
@@ -1262,11 +1122,7 @@ local function teleportBypass(cf, label)
 	end)
 	setCharNoCollide(char, false)
 	char = LocalPlayer.Character; root = char and char:FindFirstChild("HumanoidRootPart"); hum = char and char:FindFirstChildOfClass("Humanoid")
-	if root then
-		if airAnchorY ~= nil then airAnchorY = root.Position.Y end
-		if Config.SkyHover then skyAnchorPos = root.Position end
-		armAirGrace(root, hum, Config.TPFloatSec)
-	end
+	if root then armAirGrace(root, hum, Config.TPFloatSec) end
 	task.delay(0.22, function()
 		if gen ~= tpGen then return end
 		local r2 = getRoot(); if not r2 then return end
@@ -1281,26 +1137,6 @@ local function teleportSelectedMap(sourceTag)
 	local idx = math.clamp(tonumber(Config.SelectedMapIdx) or 1, 1, #SAVED_MAPS)
 	local m = SAVED_MAPS[idx]; if not m then return end
 	task.spawn(teleportBypass, m.cframe, (sourceTag and (sourceTag .. ":") or "") .. m.name)
-end
-
-local function tryMorphChara(returnAfter)
-	if MorphBusy then return false end
-	local char = LocalPlayer.Character; local root = char and char:FindFirstChild("HumanoidRootPart"); local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not root or not hum then return false end
-	local morphPart = findCharaMorphPart(); if not morphPart then pushTpLog("MORPH Chara not found"); return false end
-	MorphBusy = true; local originCF = root.CFrame; local prevMax = hum.MaxHealth; local prevRig = hum.RigType
-	pushTpLog("MORPH -> " .. morphPart.Name)
-	teleportBypass(morphPart.CFrame, "MorphChara")
-	local t0 = os.clock(); local changed = false
-	while os.clock() - t0 < 1.2 do
-		local c = LocalPlayer.Character; local h = c and c:FindFirstChildOfClass("Humanoid"); local r = c and c:FindFirstChild("HumanoidRootPart")
-		if r then pcall(function() if firetouchinterest then firetouchinterest(r, morphPart, 0); task.wait(0.03); firetouchinterest(r, morphPart, 1) end end) end
-		if h and (math.abs(h.MaxHealth - prevMax) > 0.5 or h.RigType ~= prevRig) then changed = true; break end
-		task.wait(0.15)
-	end
-	if returnAfter and originCF then task.wait(0.15); teleportBypass(originCF, "ReturnMorph") end
-	pushTpLog(changed and "MORPH OK" or "MORPH pending/server")
-	MorphBusy = false; return changed
 end
 
 local function applyFixLag(enable)
@@ -1360,7 +1196,6 @@ local function runPresentCycle()
 	if Busy then return end; local root = getRoot(); if not root then return end
 	local targets = getPresents(); if #targets == 0 then return end
 	Busy = true
-	if Config.AutoMorphChara then tryMorphChara(false) end
 	local origin = root.CFrame; local prevPP = Config.InstantPP; setInstantPP(true)
 	for _, item in ipairs(targets) do
 		if not Config.AutoPresent then break end
@@ -1383,6 +1218,21 @@ local function stepRangePickup()
 			end
 		end
 	end
+end
+
+local ITEM_KEYWORDS = { "present", "drop", "loot", "item", "crate", "chest", "orb", "coin", "gem", "token", "pickup", "bag" }
+
+local function isDropCandidate(obj)
+	if obj:IsA("ProximityPrompt") then
+		local p = obj.Parent
+		if p and not Players:GetPlayerFromCharacter(p:FindFirstAncestorOfClass("Model")) then return p end
+		return nil
+	end
+	if (obj:IsA("BasePart") or obj:IsA("Model")) and not Players:GetPlayerFromCharacter(obj:FindFirstAncestorOfClass("Model")) then
+		local low = string.lower(obj.Name)
+		for _, k in ipairs(ITEM_KEYWORDS) do if string.find(low, k, 1, true) then return obj end end
+	end
+	return nil
 end
 
 local function ensureEspFolder()
@@ -1441,7 +1291,7 @@ local function updateItemESP(t)
 end
 
 local function applyMovementStats()
-	if TpBusy or Config.AirMove or Config.SkyHover then return end
+	if TpBusy or Config.RagdollFloor then return end
 	local char = LocalPlayer.Character; local hum = char and char:FindFirstChildOfClass("Humanoid"); if not hum then return end
 	if Config.SpeedWalkLoop and math.abs(hum.WalkSpeed - Config.WalkSpeed) > 0.5 then hum.WalkSpeed = Config.WalkSpeed end
 	if Config.JumpBoost then
@@ -1453,8 +1303,7 @@ end
 local function resetDefaults()
 	for k, v in pairs(DEFAULTS) do Config[k] = v end
 	TpCooldownUntil = 0; FloatUntil = 0; FloatAnchorY = nil; waitingKeybind = false
-	restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); cleanupSkyHover()
-	clearHighlightMap(npcHighlights); clearHighlightMap(itemHighlights)
+	restoreNoclip(); restoreStunnedNPCs(); restoreRagdollFloor(); clearNPCHighlights()
 	syncHideConnect(); setInstantPP(false); syncHitbox(); updateItemESP()
 	local char = LocalPlayer.Character; syncGodMode(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1624,25 +1473,14 @@ local function buildMonoGUI()
 	end)
 	addToggle(pages.Main, "Instant PP", "InstantPP", function(v) setInstantPP(v) end)
 	addToggle(pages.Main, "Auto Present (TP + Return)", "AutoPresent", function(v) if v then task.spawn(runPresentCycle) end end)
-	addToggle(pages.Main, "Auto Morph Chara (Touch)", "AutoMorphChara")
-	local morphBtn = Instance.new("TextButton"); morphBtn.Size = UDim2.new(1, -6, 0, 34); morphBtn.BackgroundColor3 = Color3.fromRGB(240, 240, 240); morphBtn.TextColor3 = Color3.fromRGB(12, 12, 12); morphBtn.Font = Enum.Font.GothamBold; morphBtn.TextSize = 11; morphBtn.Text = "TOUCH MORPH CHARA NOW"; morphBtn.Parent = pages.Main
-	Instance.new("UICorner", morphBtn).CornerRadius = UDim.new(0, 5)
-	morphBtn.MouseButton1Click:Connect(function() task.spawn(tryMorphChara, true) end)
 	addToggle(pages.Main, "Range Pickup", "RangePickup", function() syncHitbox() end)
 	addNumberRow(pages.Main, "Pickup Range", "PickupRange", 10, 10000, 60, function() syncHitbox() end)
 	addToggle(pages.Main, "Show Range Hitbox", "ShowHitbox", function() syncHitbox() end)
 
 	-- Move
-	addToggle(pages.Move, "Sky Hover (Lock Height + Move)", "SkyHover", function(v)
-		if not v then cleanupSkyHover(); restoreNoclip()
-		else cleanupAirMove(); skyAnchorPos = nil end
-	end)
-	addNumberRow(pages.Move, "Sky Hover Studs", "SkyHoverStuds", 10, 300, 15, function() skyAnchorPos = nil end)
-	addNumberRow(pages.Move, "Sky Hover Speed", "SkyHoverSpeed", 16, 180, 10)
-	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v and not Config.SkyHover then restoreNoclip() end end)
-	addToggle(pages.Move, "Air Move (No Touch Ground)", "AirMove", function(v) if not v then cleanupAirMove() end end)
-	addNumberRow(pages.Move, "Air Height", "AirHeight", 2, 40, 2)
-	addNumberRow(pages.Move, "Air Speed", "AirSpeed", 16, 120, 6)
+	addToggle(pages.Move, "Ragdoll Floor (Nằm sát đất)", "RagdollFloor", function(v) if not v then restoreRagdollFloor() end end)
+	addToggle(pages.Move, "Keep Floor Lock", "RagdollKeepFloor")
+	addToggle(pages.Move, "Noclip (Xuyên tường)", "Noclip", function(v) if not v then restoreNoclip() end end)
 	addToggle(pages.Move, "SpeedWalkLoop", "SpeedWalkLoop", function() applyMovementStats() end)
 	addNumberRow(pages.Move, "WalkSpeed", "WalkSpeed", 16, 120, 4, function() applyMovementStats() end)
 	addToggle(pages.Move, "Jump Boost", "JumpBoost", function() applyMovementStats() end)
@@ -1662,8 +1500,8 @@ local function buildMonoGUI()
 	addToggle(pages.God, "Strip Smoke / Fog Effects", "StripSmoke", function() syncGodMode(player.Character); task.spawn(stripWorldSmoke) end)
 
 	-- NPC
-	addToggle(pages.NPC, "Highlight NPC in Range", "HighlightNPC", function() updateHighlights() end)
-	addNumberRow(pages.NPC, "Highlight NPC Range", "HighlightNPCRange", 30, 800, 40, function() syncHitbox(); updateHighlights() end)
+	addToggle(pages.NPC, "Highlight NPC in Range", "HighlightNPC", function() updateNPCHighlights() end)
+	addNumberRow(pages.NPC, "Highlight NPC Range", "HighlightNPCRange", 30, 800, 40, function() syncHitbox(); updateNPCHighlights() end)
 	addToggle(pages.NPC, "Show Highlight Range", "ShowHighlightRange", function() syncHitbox() end)
 	addToggle(pages.NPC, "Kill NPC in Range", "KillNPC", function() syncHitbox() end)
 	addNumberRow(pages.NPC, "Kill Range", "KillRange", 10, 500, 20, function() syncHitbox() end)
@@ -1752,8 +1590,6 @@ local function buildMonoGUI()
 
 	-- ESP
 	addToggle(pages.ESP, "ESP Item Drop", "ItemESP", function() updateItemESP() end)
-	addToggle(pages.ESP, "Highlight Item Drop", "HighlightItem", function() updateHighlights() end)
-	addNumberRow(pages.ESP, "Highlight Item Range", "HighlightItemRange", 40, 1200, 60, function() updateHighlights() end)
 	addToggle(pages.ESP, "Effect chữ qua lại", "TextPingPong", function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Text Size", "ESPTextSize", 9, 24, 2, function() updateItemESP() end)
 	addNumberRow(pages.ESP, "Max Dist", "ESPMaxDist", 100, 2500, 150, function() updateItemESP() end)
@@ -1779,8 +1615,7 @@ local function buildMonoGUI()
 		minimized = not minimized; body.Visible = not minimized; applyResponsiveSize(); minBtn.Text = minimized and "+" or "-"
 	end)
 	closeBtn.MouseButton1Click:Connect(function()
-		restoreNoclip(); restoreStunnedNPCs(); cleanupAirMove(); cleanupSkyHover()
-		clearHighlightMap(npcHighlights); clearHighlightMap(itemHighlights)
+		restoreNoclip(); restoreStunnedNPCs(); restoreRagdollFloor(); clearNPCHighlights()
 		gui:Destroy()
 	end)
 	selectTab("Main")
@@ -1829,7 +1664,7 @@ task.spawn(function()
 		stepRangePickup(); stepKillNPC(); stepStunNPC(); applyMovementStats()
 		if os.clock() - lastHighlightScan > 0.45 then
 			lastHighlightScan = os.clock()
-			updateHighlights()
+			updateNPCHighlights()
 		end
 	end
 end)
@@ -1849,8 +1684,8 @@ RunService.RenderStepped:Connect(function(dt)
 	updateItemESP(t)
 end)
 
-RunService.Heartbeat:Connect(function(dt)
-	syncHitbox(); stepNoclip(); stepSkyHover(dt); stepAirMove()
+RunService.Heartbeat:Connect(function()
+	syncHitbox(); stepNoclip(); stepRagdollFloor()
 	if Config.NoGroundTP and not TpBusy and FloatAnchorY and os.clock() < FloatUntil then
 		local root = getRoot()
 		if root then
